@@ -592,6 +592,11 @@ pub(crate) fn look_scale() -> f32 {
     f32::from_bits(LOOK_SCALE_BITS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn look_sensitivity() -> f32 {
+    look_scale() / TURN_DEGREES_PER_UNIT
+}
+
 pub(crate) fn set_look_scale(sensitivity: f64) {
     let ss = sensitivity.clamp(0.0, 1.0) * 0.6 + 0.2;
     let scale = (ss * ss * ss * 8.0) as f32 * TURN_DEGREES_PER_UNIT;

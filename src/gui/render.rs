@@ -51,6 +51,7 @@ pub enum EditKey {
 #[derive(Resource, Default, Clone)]
 pub struct GuiInput {
     pub mouse: Option<Vec2>,
+    pub pad_cursor: bool,
     pub size: Vec2,
     pub scale: f32,
     pub time: f32,
@@ -693,6 +694,7 @@ pub(crate) fn collect_input(
     #[cfg(not(feature = "mobile_ui"))]
     let finger_lifted = false;
 
+    input.pad_cursor = false;
     input.mouse = if grabbed || !state.screen.is_open() || finger_lifted {
         None
     } else if let Some((pos, ..)) = touch {
@@ -955,6 +957,27 @@ pub(crate) fn collect_input(
                 .edits
                 .retain(|e| !matches!(e, EditKey::Char(c) if c.eq_ignore_ascii_case(&letter)));
         }
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn point_with_pad(
+    input: &mut GuiInput,
+    at: Vec2,
+    left: [bool; 3],
+    right: [bool; 3],
+    shift: bool,
+    scroll: f32,
+) {
+    input.mouse = Some(at);
+    input.pad_cursor = true;
+    [input.left_click, input.left_down, input.left_release] = left;
+    [input.right_click, input.right_down, input.right_release] = right;
+    input.shift |= shift;
+    input.scroll += scroll;
+    #[cfg(feature = "mobile_ui")]
+    if input.left_click {
+        crate::gui::widgets::touch_tap::note_press(input.mouse, input.time);
     }
 }
 
