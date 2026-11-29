@@ -535,6 +535,15 @@ impl AndroidAppInner {
     }
 }
 
+static JOYSTICK_HOOK: std::sync::OnceLock<fn(&input::MotionEvent<'_>)> = std::sync::OnceLock::new();
+
+/// Torch: registers the function that receives every joystick-class motion event (sticks,
+/// triggers, hat). Once set, those events no longer reach the input iterator's callback. The
+/// hook runs on the thread that drains the input iterator. Only the first call takes effect.
+pub fn set_joystick_hook(hook: fn(&input::MotionEvent<'_>)) {
+    let _ = JOYSTICK_HOOK.set(hook);
+}
+
 #[derive(Debug)]
 pub(crate) struct InputReceiver {
     queue: Option<InputQueue>,
@@ -587,7 +596,19 @@ impl InputIteratorInner<'_> {
 
                 // `finish_event` needs to be called for each event otherwise
                 // the app would likely get an ANR
-                let result = std::panic::catch_unwind(AssertUnwindSafe(|| callback(&event)));
+                // Torch: a joystick motion event goes to the registered hook instead of the
+                // callback. winit would turn it into a touch at the left stick's axis values
+                // and drop every other axis.
+                let hook = JOYSTICK_HOOK.get().copied();
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| match (hook, &event) {
+                    (Some(hook), input::InputEvent::MotionEvent(motion))
+                        if motion.source().is_joystick_class() =>
+                    {
+                        hook(motion);
+                        InputStatus::Handled
+                    }
+                    _ => callback(&event),
+                }));
 
                 let ndk_event = match event {
                     input::InputEvent::MotionEvent(e) => {

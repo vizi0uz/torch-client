@@ -1362,7 +1362,7 @@ pub(super) fn handle_hotbar_scroll(
     }
 }
 
-pub(super) const HOTBAR_SLOTS: i32 = 9;
+pub(crate) const HOTBAR_SLOTS: i32 = 9;
 
 pub(super) fn handle_spectator_fly_speed_scroll(
     wheel: Res<AccumulatedMouseScroll>,

@@ -380,6 +380,9 @@ android-activity is used across all of your application's crates."#
 )]
 pub(crate) mod activity_impl;
 
+#[cfg(feature = "native-activity")]
+pub use activity_impl::set_joystick_hook;
+
 pub mod error;
 use error::Result;
 

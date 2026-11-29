@@ -363,6 +363,7 @@ simdnbt = { path = "vendor/simdnbt" }
 mlua-sys = { path = "vendor/mlua-sys" }
 mlua = { path = "vendor/mlua" }
 winit = { git = "https://github.com/xpncvr/winit", rev = "03a90ff23203d4418c2acc0ded6fcdf49616403a" }
+android-activity = { path = "vendor/android-activity" }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies.bevy]
 version = "0.19"
