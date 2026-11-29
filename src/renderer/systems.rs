@@ -3477,7 +3477,7 @@ pub fn run(
 
     #[cfg(feature = "mobile_ui")]
     crate::mobile::register(&mut app);
-    #[cfg(target_os = "android")]
+    #[cfg(feature = "gamepad")]
     crate::gamepad::register(&mut app);
     #[cfg(not(target_arch = "wasm32"))]
     crate::renderer::scene_pass::build(&mut app);

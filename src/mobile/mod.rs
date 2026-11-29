@@ -626,7 +626,7 @@ fn close_target(gui: &mut GuiState) -> Screen {
             Screen::Options
         }
         Screen::MouseSettings => Screen::Controls,
-        #[cfg(target_os = "android")]
+        #[cfg(feature = "gamepad")]
         Screen::GamepadSettings => Screen::Controls,
         #[cfg(resource_packs)]
         Screen::ResourcePacks => Screen::Options,

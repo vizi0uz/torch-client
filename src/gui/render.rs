@@ -51,6 +51,7 @@ pub enum EditKey {
 #[derive(Resource, Default, Clone)]
 pub struct GuiInput {
     pub mouse: Option<Vec2>,
+    #[cfg(feature = "gamepad")]
     pub pad_cursor: bool,
     pub size: Vec2,
     pub scale: f32,
@@ -700,7 +701,10 @@ pub(crate) fn collect_input(
     #[cfg(not(feature = "mobile_ui"))]
     let finger_lifted = false;
 
-    input.pad_cursor = false;
+    #[cfg(feature = "gamepad")]
+    {
+        input.pad_cursor = false;
+    }
     input.mouse = if grabbed || !state.screen.is_open() || finger_lifted {
         None
     } else if let Some((pos, ..)) = touch {
@@ -980,7 +984,7 @@ pub(crate) fn collect_input(
     }
 }
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(feature = "gamepad")]
 pub(crate) fn point_with_pad(
     input: &mut GuiInput,
     at: Vec2,

@@ -66,6 +66,7 @@ web_mobile = [
 
 android = [
     "click_gui",
+    "gamepad",
     "lua_mods",
     "mobile_ui",
     "module_panel",
@@ -91,6 +92,8 @@ alloc_diag = []
 budget = []
 
 mobile_ui = ["bevy/touch"]
+
+gamepad = ["bevy/gamepad"]
 
 click_gui = ["dep:sha2"]
 

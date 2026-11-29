@@ -1,5 +1,3 @@
-#![cfg_attr(not(target_os = "android"), allow(dead_code))]
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -382,10 +380,7 @@ fn pad_keys(
             ANALOG_DEVICE.store(NO_DEVICE, Ordering::Relaxed);
         }
     }
-    #[cfg(target_os = "android")]
     let on_settings = state.screen == crate::gui::Screen::GamepadSettings;
-    #[cfg(not(target_os = "android"))]
-    let on_settings = false;
     let (profile, capturing) = {
         let mut store = STORE.lock().unwrap();
         if !on_settings {

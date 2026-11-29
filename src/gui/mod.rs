@@ -34,7 +34,7 @@ pub mod draw;
 pub mod explore_packs;
 pub mod focus;
 pub mod gamemode_switcher;
-#[cfg(target_os = "android")]
+#[cfg(feature = "gamepad")]
 pub mod gamepad_menu;
 pub mod health;
 pub mod hud;
@@ -178,7 +178,7 @@ pub enum Screen {
     VideoSettings,
     Controls,
     MouseSettings,
-    #[cfg(target_os = "android")]
+    #[cfg(feature = "gamepad")]
     GamepadSettings,
     #[cfg(feature = "mobile_ui")]
     TouchLayout,
@@ -344,7 +344,7 @@ impl Screen {
         if self == Screen::TouchLayout {
             return true;
         }
-        #[cfg(target_os = "android")]
+        #[cfg(feature = "gamepad")]
         if self == Screen::GamepadSettings {
             return true;
         }
@@ -1440,9 +1440,9 @@ pub struct GuiState {
     pub controls_scroll_drag: Option<f32>,
     pub mouse_scroll: f32,
     pub mouse_scroll_drag: Option<f32>,
-    #[cfg(target_os = "android")]
+    #[cfg(feature = "gamepad")]
     pub gamepad_scroll: f32,
-    #[cfg(target_os = "android")]
+    #[cfg(feature = "gamepad")]
     pub gamepad_scroll_drag: Option<f32>,
     pub nav: Option<Screen>,
     pub screen_buttons: Vec<MouseButton>,
