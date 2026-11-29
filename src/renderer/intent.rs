@@ -49,7 +49,6 @@ pub(crate) fn publish(mut intent: ResMut<Intent>, shared: Res<Shared>) {
     if crate::modules::hooks::shapes_movement() {
         s.move_keys = crate::modules::hooks::move_flags(&s, s.move_keys);
     }
-    s.jump_latch |= s.move_keys & crate::session::MOVE_JUMP != 0;
     s.move_flags = crate::modules::hooks::script_flags(s.move_keys);
     s.session.attack_held = intent.attack_held;
     s.session.use_held = intent.use_held;
@@ -75,7 +74,6 @@ pub(crate) fn release_on_suspend(
         let mut s = shared.0.lock().unwrap();
         s.move_flags = 0;
         s.move_keys = 0;
-        s.jump_latch = false;
         s.hand_move_keys = 0;
         s.session.attack_held = false;
         s.session.use_held = false;

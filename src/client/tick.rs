@@ -1220,7 +1220,7 @@ pub(crate) fn handle_tick(bot: &Client, shared: &SharedMutex) {
         s.session.xp_level = xp_level;
         s.session.border = border;
         (
-            (s.take_move_keys(), s.hand_move_keys),
+            (s.move_keys, s.hand_move_keys),
             crate::modules::hooks::auto_jump(s.session.auto_jump),
             s.camera_yaw,
             s.camera_pitch,
