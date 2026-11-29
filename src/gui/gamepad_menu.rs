@@ -1,3 +1,5 @@
+use bevy::prelude::Vec2;
+
 use crate::gamepad::settings::{
     self, ACTIONS, LOOK_CURVE, MOVE_DEADZONE, PROFILES, Profile, STORE, TRIGGER_POINT,
 };
@@ -7,6 +9,7 @@ use crate::gui::options::{
     draw_title, generic_value, masked_input, percent_value, row_visible, scroll_input,
 };
 use crate::gui::painter::Painter;
+use crate::gui::render::GuiInput;
 use crate::gui::tooltip::label;
 use crate::gui::widgets::{Button, FOOTER_GAP, FOOTER_W, Slider, WIDGET_HEIGHT, centered_row_x};
 use crate::gui::{GuiState, Screen, ScreenCtx};
@@ -32,6 +35,26 @@ const LIST_PAD_BOTTOM: f32 = 4.0;
 const CONTENT_H: f32 = Y_BINDS + ACTIONS.len() as f32 * BIND_ROW_H + LIST_PAD_BOTTOM;
 
 const CONTROLS_ROW_ADVANCE: f32 = WIDGET_HEIGHT + 4.0;
+
+pub(crate) fn point_with_pad(
+    input: &mut GuiInput,
+    at: Vec2,
+    left: [bool; 3],
+    right: [bool; 3],
+    shift: bool,
+    scroll: f32,
+) {
+    input.mouse = Some(at);
+    input.pad_cursor = true;
+    [input.left_click, input.left_down, input.left_release] = left;
+    [input.right_click, input.right_down, input.right_release] = right;
+    input.shift |= shift;
+    input.scroll += scroll;
+    #[cfg(feature = "mobile_ui")]
+    if input.left_click {
+        crate::gui::widgets::touch_tap::note_press(input.mouse, input.time);
+    }
+}
 
 fn curve_label(tenths: i32) -> String {
     let caption = tr!("gamepad.look_curve");

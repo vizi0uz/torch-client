@@ -1,8 +1,8 @@
 use std::sync::{LazyLock, Mutex};
 
+use bevy::input::gamepad::GamepadButton;
 use serde_json::{Map, Value, json};
 
-use super::{A, B, DOWN, L1, L2, LEFT, R1, R2, RIGHT, SELECT, START, THUMBL, THUMBR, UP, X, Y};
 use crate::gui::keybinds::{Action, BINDS};
 use crate::lang::{Key, tr};
 use crate::platform::storage::GAMEPAD;
@@ -42,76 +42,128 @@ impl Layout {
 }
 
 struct ButtonDef {
-    bit: u32,
+    button: GamepadButton,
     id: &'static str,
     names: [Key; Layout::ALL.len()],
 }
 
-const fn button(bit: u32, id: &'static str, playstation: &str, xbox: &str) -> ButtonDef {
+const fn button(
+    button: GamepadButton,
+    id: &'static str,
+    playstation: &str,
+    xbox: &str,
+) -> ButtonDef {
     ButtonDef {
-        bit,
+        button,
         id,
         names: [Key::of(playstation), Key::of(xbox)],
     }
 }
 
-const fn shared(bit: u32, id: &'static str, name: &str) -> ButtonDef {
-    button(bit, id, name, name)
+const fn shared(pad: GamepadButton, id: &'static str, name: &str) -> ButtonDef {
+    button(pad, id, name, name)
 }
 
 const BUTTONS: [ButtonDef; 16] = [
-    button(A, "a", "gamepad.playstation.a", "gamepad.xbox.a"),
-    button(B, "b", "gamepad.playstation.b", "gamepad.xbox.b"),
-    button(X, "x", "gamepad.playstation.x", "gamepad.xbox.x"),
-    button(Y, "y", "gamepad.playstation.y", "gamepad.xbox.y"),
-    button(L1, "l1", "gamepad.playstation.l1", "gamepad.xbox.l1"),
-    button(R1, "r1", "gamepad.playstation.r1", "gamepad.xbox.r1"),
-    button(L2, "l2", "gamepad.playstation.l2", "gamepad.xbox.l2"),
-    button(R2, "r2", "gamepad.playstation.r2", "gamepad.xbox.r2"),
     button(
-        THUMBL,
-        "thumbl",
-        "gamepad.playstation.thumbl",
-        "gamepad.xbox.thumbl",
+        GamepadButton::South,
+        "south",
+        "gamepad.playstation.south",
+        "gamepad.xbox.south",
     ),
     button(
-        THUMBR,
-        "thumbr",
-        "gamepad.playstation.thumbr",
-        "gamepad.xbox.thumbr",
+        GamepadButton::East,
+        "east",
+        "gamepad.playstation.east",
+        "gamepad.xbox.east",
     ),
     button(
-        START,
+        GamepadButton::West,
+        "west",
+        "gamepad.playstation.west",
+        "gamepad.xbox.west",
+    ),
+    button(
+        GamepadButton::North,
+        "north",
+        "gamepad.playstation.north",
+        "gamepad.xbox.north",
+    ),
+    button(
+        GamepadButton::LeftTrigger,
+        "left_trigger",
+        "gamepad.playstation.left_trigger",
+        "gamepad.xbox.left_trigger",
+    ),
+    button(
+        GamepadButton::RightTrigger,
+        "right_trigger",
+        "gamepad.playstation.right_trigger",
+        "gamepad.xbox.right_trigger",
+    ),
+    button(
+        GamepadButton::LeftTrigger2,
+        "left_trigger2",
+        "gamepad.playstation.left_trigger2",
+        "gamepad.xbox.left_trigger2",
+    ),
+    button(
+        GamepadButton::RightTrigger2,
+        "right_trigger2",
+        "gamepad.playstation.right_trigger2",
+        "gamepad.xbox.right_trigger2",
+    ),
+    button(
+        GamepadButton::LeftThumb,
+        "left_thumb",
+        "gamepad.playstation.left_thumb",
+        "gamepad.xbox.left_thumb",
+    ),
+    button(
+        GamepadButton::RightThumb,
+        "right_thumb",
+        "gamepad.playstation.right_thumb",
+        "gamepad.xbox.right_thumb",
+    ),
+    button(
+        GamepadButton::Start,
         "start",
         "gamepad.playstation.start",
         "gamepad.xbox.start",
     ),
     button(
-        SELECT,
+        GamepadButton::Select,
         "select",
         "gamepad.playstation.select",
         "gamepad.xbox.select",
     ),
-    shared(UP, "dpad_up", "gamepad.dpad_up"),
-    shared(DOWN, "dpad_down", "gamepad.dpad_down"),
-    shared(LEFT, "dpad_left", "gamepad.dpad_left"),
-    shared(RIGHT, "dpad_right", "gamepad.dpad_right"),
+    shared(GamepadButton::DPadUp, "dpad_up", "gamepad.dpad_up"),
+    shared(GamepadButton::DPadDown, "dpad_down", "gamepad.dpad_down"),
+    shared(GamepadButton::DPadLeft, "dpad_left", "gamepad.dpad_left"),
+    shared(GamepadButton::DPadRight, "dpad_right", "gamepad.dpad_right"),
 ];
 
-fn button_def(bit: u32) -> Option<&'static ButtonDef> {
-    BUTTONS.iter().find(|def| def.bit == bit)
+pub(crate) fn bindable() -> impl Iterator<Item = GamepadButton> {
+    BUTTONS.iter().map(|def| def.button)
 }
 
-pub(crate) fn button_name(bit: u32, layout: Layout) -> &'static str {
-    button_def(bit).map_or("", |def| def.names[layout as usize].get())
+fn button_def(button: GamepadButton) -> Option<&'static ButtonDef> {
+    BUTTONS.iter().find(|def| def.button == button)
 }
 
-fn button_id(bit: u32) -> &'static str {
-    button_def(bit).map_or("", |def| def.id)
+pub(crate) fn button_name(button: GamepadButton, layout: Layout) -> &'static str {
+    button_def(button).map_or("", |def| def.names[layout as usize].get())
 }
 
-fn button_from_id(id: &str) -> Option<u32> {
-    BUTTONS.iter().find(|def| def.id == id).map(|def| def.bit)
+fn button_id(button: GamepadButton) -> &'static str {
+    button_def(button).map_or("", |def| def.id)
+}
+
+fn button_from_id(id: &str) -> Option<GamepadButton> {
+    BUTTONS
+        .iter()
+        .find(|def| def.id == id)
+        .map(|def| def.button)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +188,7 @@ pub(crate) enum PadAction {
 pub(crate) struct ActionDef {
     pub action: PadAction,
     pub id: &'static str,
-    pub default: u32,
+    pub default: GamepadButton,
 }
 
 impl ActionDef {
@@ -162,7 +214,7 @@ impl ActionDef {
     }
 }
 
-const fn def(action: PadAction, id: &'static str, default: u32) -> ActionDef {
+const fn def(action: PadAction, id: &'static str, default: GamepadButton) -> ActionDef {
     ActionDef {
         action,
         id,
@@ -171,21 +223,29 @@ const fn def(action: PadAction, id: &'static str, default: u32) -> ActionDef {
 }
 
 pub(crate) const ACTIONS: [ActionDef; 15] = [
-    def(PadAction::Jump, "jump", A),
-    def(PadAction::Sneak, "sneak", THUMBR),
-    def(PadAction::Sprint, "sprint", THUMBL),
-    def(PadAction::Attack, "attack", R2),
-    def(PadAction::Use, "use", L2),
-    def(PadAction::PickBlock, "pickBlock", DOWN),
-    def(PadAction::Inventory, "inventory", Y),
-    def(PadAction::SwapOffhand, "swapOffhand", X),
-    def(PadAction::Drop, "drop", B),
-    def(PadAction::HotbarPrevious, "hotbarPrevious", L1),
-    def(PadAction::HotbarNext, "hotbarNext", R1),
-    def(PadAction::Perspective, "perspective", UP),
-    def(PadAction::Chat, "chat", RIGHT),
-    def(PadAction::PlayerList, "playerList", SELECT),
-    def(PadAction::Pause, "pause", START),
+    def(PadAction::Jump, "jump", GamepadButton::South),
+    def(PadAction::Sneak, "sneak", GamepadButton::RightThumb),
+    def(PadAction::Sprint, "sprint", GamepadButton::LeftThumb),
+    def(PadAction::Attack, "attack", GamepadButton::RightTrigger2),
+    def(PadAction::Use, "use", GamepadButton::LeftTrigger2),
+    def(PadAction::PickBlock, "pickBlock", GamepadButton::DPadDown),
+    def(PadAction::Inventory, "inventory", GamepadButton::North),
+    def(PadAction::SwapOffhand, "swapOffhand", GamepadButton::West),
+    def(PadAction::Drop, "drop", GamepadButton::East),
+    def(
+        PadAction::HotbarPrevious,
+        "hotbarPrevious",
+        GamepadButton::LeftTrigger,
+    ),
+    def(
+        PadAction::HotbarNext,
+        "hotbarNext",
+        GamepadButton::RightTrigger,
+    ),
+    def(PadAction::Perspective, "perspective", GamepadButton::DPadUp),
+    def(PadAction::Chat, "chat", GamepadButton::DPadRight),
+    def(PadAction::PlayerList, "playerList", GamepadButton::Select),
+    def(PadAction::Pause, "pause", GamepadButton::Start),
 ];
 
 pub(crate) const MOVE_DEADZONE: (i32, i32) = (5, 90);
@@ -196,7 +256,7 @@ pub(crate) const LOOK_CURVE: (i32, i32) = (10, 30);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Profile {
-    pub(super) binds: [u32; ACTIONS.len()],
+    pub(super) binds: [GamepadButton; ACTIONS.len()],
     pub move_deadzone_pct: u32,
     pub look_deadzone_pct: u32,
     pub safe_deadzone: bool,
@@ -207,7 +267,7 @@ pub(crate) struct Profile {
 
 impl Profile {
     pub(crate) const DEFAULT: Profile = {
-        let mut binds = [0; ACTIONS.len()];
+        let mut binds = [GamepadButton::South; ACTIONS.len()];
         let mut i = 0;
         while i < ACTIONS.len() {
             binds[i] = ACTIONS[i].default;
@@ -224,11 +284,11 @@ impl Profile {
         }
     };
 
-    pub(crate) fn button(&self, action: PadAction) -> u32 {
+    pub(crate) fn button(&self, action: PadAction) -> GamepadButton {
         self.binds[action as usize]
     }
 
-    pub(crate) fn bind(&mut self, action: PadAction, button: u32) {
+    pub(crate) fn bind(&mut self, action: PadAction, button: GamepadButton) {
         let given_up = self.binds[action as usize];
         if let Some(holder) = self.binds.iter().position(|b| *b == button) {
             self.binds[holder] = given_up;
@@ -420,23 +480,23 @@ mod tests {
     #[test]
     fn binding_a_taken_button_swaps_the_two_actions() {
         let mut profile = Profile::DEFAULT;
-        profile.bind(PadAction::Jump, B);
-        assert_eq!(profile.button(PadAction::Jump), B);
-        assert_eq!(profile.button(PadAction::Drop), A);
+        profile.bind(PadAction::Jump, GamepadButton::East);
+        assert_eq!(profile.button(PadAction::Jump), GamepadButton::East);
+        assert_eq!(profile.button(PadAction::Drop), GamepadButton::South);
 
-        profile.bind(PadAction::Chat, LEFT);
-        assert_eq!(profile.button(PadAction::Chat), LEFT);
+        profile.bind(PadAction::Chat, GamepadButton::DPadLeft);
+        assert_eq!(profile.button(PadAction::Chat), GamepadButton::DPadLeft);
 
-        profile.bind(PadAction::Pause, START);
-        assert_eq!(profile.button(PadAction::Pause), START);
+        profile.bind(PadAction::Pause, GamepadButton::Start);
+        assert_eq!(profile.button(PadAction::Pause), GamepadButton::Start);
     }
 
     #[test]
     fn a_saved_store_loads_back_the_same() {
         let mut store = Store::DEFAULT;
         store.active = 2;
-        store.profiles[2].bind(PadAction::Jump, B);
-        store.profiles[2].bind(PadAction::Attack, LEFT);
+        store.profiles[2].bind(PadAction::Jump, GamepadButton::East);
+        store.profiles[2].bind(PadAction::Attack, GamepadButton::DPadLeft);
         store.profiles[2].look_curve_tenths = 14;
         store.profiles[2].swap_sticks = true;
         store.profiles[3].move_deadzone_pct = 45;
@@ -451,18 +511,18 @@ mod tests {
 
     #[test]
     fn each_layout_names_the_buttons_its_own_way() {
-        let names = |bit: u32| Layout::ALL.map(|layout| button_name(bit, layout));
-        assert_eq!(names(A), ["Cross", "A"]);
-        assert_eq!(names(Y), ["Triangle", "Y"]);
-        assert_eq!(names(R1), ["R1", "RB"]);
-        assert_eq!(names(L2), ["L2", "LT"]);
-        assert_eq!(names(THUMBL), ["L3", "LS"]);
-        assert_eq!(names(START), ["Options", "Menu"]);
-        assert_eq!(names(SELECT), ["Create", "View"]);
-        assert_eq!(names(UP), ["D-pad Up", "D-pad Up"]);
+        let names = |button: GamepadButton| Layout::ALL.map(|layout| button_name(button, layout));
+        assert_eq!(names(GamepadButton::South), ["Cross", "A"]);
+        assert_eq!(names(GamepadButton::North), ["Triangle", "Y"]);
+        assert_eq!(names(GamepadButton::RightTrigger), ["R1", "RB"]);
+        assert_eq!(names(GamepadButton::LeftTrigger2), ["L2", "LT"]);
+        assert_eq!(names(GamepadButton::LeftThumb), ["L3", "LS"]);
+        assert_eq!(names(GamepadButton::Start), ["Options", "Menu"]);
+        assert_eq!(names(GamepadButton::Select), ["Create", "View"]);
+        assert_eq!(names(GamepadButton::DPadUp), ["D-pad Up", "D-pad Up"]);
         for def in &BUTTONS {
             assert!(
-                names(def.bit).iter().all(|name| !name.is_empty()),
+                names(def.button).iter().all(|name| !name.is_empty()),
                 "{}",
                 def.id
             );
@@ -489,15 +549,15 @@ mod tests {
         assert_eq!(Store::parse("not json").profiles[0], Profile::DEFAULT);
 
         let text = r#"{"active": 9, "profiles": [
-            {"moveDeadzone": 400, "lookCurve": -3, "binds": {"jump": "nonsense", "drop": "a"}}
+            {"moveDeadzone": 400, "lookCurve": -3, "binds": {"jump": "nonsense", "drop": "south"}}
         ]}"#;
         let store = Store::parse(text);
         assert_eq!(store.active, PROFILES - 1);
         let first = store.profiles[0];
         assert_eq!(first.move_deadzone_pct, MOVE_DEADZONE.1 as u32);
         assert_eq!(first.look_curve_tenths, LOOK_CURVE.0 as u32);
-        assert_eq!(first.button(PadAction::Drop), A);
-        assert_eq!(first.button(PadAction::Jump), B);
+        assert_eq!(first.button(PadAction::Drop), GamepadButton::South);
+        assert_eq!(first.button(PadAction::Jump), GamepadButton::East);
         assert_eq!(store.profiles[1], Profile::DEFAULT);
     }
 

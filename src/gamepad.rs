@@ -1,8 +1,9 @@
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::input::ButtonInput;
-use bevy::input::keyboard::{KeyCode, NativeKeyCode};
+use bevy::input::gamepad::{Gamepad, GamepadButton};
+use bevy::input::keyboard::KeyCode;
 use bevy::input::touch::Touches;
 use bevy::math::Vec2;
 use bevy::prelude::*;
@@ -15,28 +16,19 @@ use crate::renderer::input::{CameraAngles, CameraView, HOTBAR_SLOTS, apply_look}
 use crate::renderer::systems::Shared;
 use crate::session::{DropRequest, Gamemode};
 
+#[cfg(any(target_os = "android", test))]
+mod android;
 pub(crate) mod settings;
 
 use settings::{PadAction, Profile, STORE};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Axes {
     left: Vec2,
     right: Vec2,
-    l2: f32,
-    r2: f32,
-    hat: Vec2,
 }
 
 impl Axes {
-    const REST: Axes = Axes {
-        left: Vec2::ZERO,
-        right: Vec2::ZERO,
-        l2: 0.0,
-        r2: 0.0,
-        hat: Vec2::ZERO,
-    };
-
     fn with_sticks_of(self, profile: &Profile) -> Axes {
         if !profile.swap_sticks {
             return self;
@@ -44,69 +36,35 @@ impl Axes {
         Axes {
             left: self.right,
             right: self.left,
-            ..self
         }
     }
 }
 
-static AXES: Mutex<Axes> = Mutex::new(Axes::REST);
-static IN_USE: AtomicBool = AtomicBool::new(false);
-static DEVICE: AtomicI32 = AtomicI32::new(0);
-static ANALOG_DEVICE: AtomicI32 = AtomicI32::new(NO_DEVICE);
-
-const NO_DEVICE: i32 = i32::MIN;
-
-const DEVICE_PROBE_SECS: f32 = 0.5;
-
-fn device_gone() -> bool {
-    #[cfg(target_os = "android")]
-    return android::device_gone(DEVICE.load(Ordering::Relaxed));
-    #[cfg(not(target_os = "android"))]
-    false
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Walk {
+    forward: bool,
+    back: bool,
+    left: bool,
+    right: bool,
 }
+
+static IN_USE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn in_use() -> bool {
     IN_USE.load(Ordering::Relaxed)
 }
 
-const A: u32 = 1 << 0;
-const B: u32 = 1 << 1;
-const X: u32 = 1 << 2;
-const Y: u32 = 1 << 3;
-const L1: u32 = 1 << 4;
-const R1: u32 = 1 << 5;
-const L2: u32 = 1 << 6;
-const R2: u32 = 1 << 7;
-const THUMBL: u32 = 1 << 8;
-const THUMBR: u32 = 1 << 9;
-const START: u32 = 1 << 10;
-const SELECT: u32 = 1 << 11;
-const UP: u32 = 1 << 12;
-const DOWN: u32 = 1 << 13;
-const LEFT: u32 = 1 << 14;
-const RIGHT: u32 = 1 << 15;
-const FORWARD: u32 = 1 << 16;
-const BACK: u32 = 1 << 17;
-const STRAFE_LEFT: u32 = 1 << 18;
-const STRAFE_RIGHT: u32 = 1 << 19;
-const STICK: u32 = FORWARD | BACK | STRAFE_LEFT | STRAFE_RIGHT;
-
-const ANDROID_KEYS: [(u32, u32); 12] = [
-    (96, A),
-    (97, B),
-    (99, X),
-    (100, Y),
-    (102, L1),
-    (103, R1),
-    (104, L2),
-    (105, R2),
-    (106, THUMBL),
-    (107, THUMBR),
-    (108, START),
-    (109, SELECT),
+const CLICK: [GamepadButton; 2] = [GamepadButton::South, GamepadButton::North];
+const RIGHT_CLICK: [GamepadButton; 1] = [GamepadButton::West];
+const SHIFT: [GamepadButton; 1] = [GamepadButton::North];
+const CLOSE: [GamepadButton; 2] = [GamepadButton::East, GamepadButton::Start];
+const DPAD: [GamepadButton; 4] = [
+    GamepadButton::DPadUp,
+    GamepadButton::DPadDown,
+    GamepadButton::DPadLeft,
+    GamepadButton::DPadRight,
 ];
 
-const HAT_PRESSED: f32 = 0.5;
 const DIAGONAL: f32 = 0.383;
 const LOOK_DEGREES_PER_SEC: Vec2 = Vec2::new(220.0, 140.0);
 const CURSOR_HEIGHTS_PER_SEC: f32 = 0.9;
@@ -115,61 +73,55 @@ const STEP_REPEAT_DELAY: f32 = 0.35;
 const STEP_REPEAT: f32 = 0.09;
 const SCROLL_NOTCHES_PER_SEC: f32 = 14.0;
 
-fn stick_bits(stick: Vec2, deadzone: f32) -> u32 {
-    let len = stick.length();
-    if len < deadzone {
-        return 0;
-    }
-    let dir = stick / len;
-    let mut bits = 0;
-    if dir.y < -DIAGONAL {
-        bits |= FORWARD;
-    } else if dir.y > DIAGONAL {
-        bits |= BACK;
-    }
-    if dir.x < -DIAGONAL {
-        bits |= STRAFE_LEFT;
-    } else if dir.x > DIAGONAL {
-        bits |= STRAFE_RIGHT;
-    }
-    bits
-}
-
-fn axis_bits(axes: &Axes, profile: &Profile) -> u32 {
-    let mut bits = stick_bits(axes.left, profile.move_deadzone());
-    let mut set = |on: bool, bit: u32| {
-        if on {
-            bits |= bit;
+fn read_pads<'a>(
+    gamepads: impl IntoIterator<Item = &'a Gamepad>,
+    profile: &Profile,
+) -> (Vec<GamepadButton>, Axes) {
+    let screen = |stick: Vec2| Vec2::new(stick.x, -stick.y);
+    let stronger = |held: Vec2, stick: Vec2| {
+        if stick.length() > held.length() {
+            stick
+        } else {
+            held
         }
     };
-    set(axes.l2 > profile.trigger_point(), L2);
-    set(axes.r2 > profile.trigger_point(), R2);
-    set(axes.hat.x < -HAT_PRESSED, LEFT);
-    set(axes.hat.x > HAT_PRESSED, RIGHT);
-    set(axes.hat.y < -HAT_PRESSED, UP);
-    set(axes.hat.y > HAT_PRESSED, DOWN);
-    bits
-}
-
-fn has_analog_triggers(axes: &Axes, device: i32) -> bool {
-    if axes.l2 > 0.0 || axes.r2 > 0.0 {
-        ANALOG_DEVICE.store(device, Ordering::Relaxed);
-    }
-    ANALOG_DEVICE.load(Ordering::Relaxed) == device
-}
-
-fn key_bits(keys: &ButtonInput<KeyCode>, analog_triggers: bool) -> u32 {
-    let mut bits = 0;
-    for (code, bit) in ANDROID_KEYS {
-        let key = KeyCode::Unidentified(NativeKeyCode::Android(code));
-        if keys.pressed(key) || keys.just_pressed(key) {
-            bits |= bit;
+    let mut pressed = Vec::new();
+    let mut axes = Axes::default();
+    for gamepad in gamepads {
+        for button in GamepadButton::all() {
+            if !pressed.contains(&button) && button_down(gamepad, button, profile) {
+                pressed.push(button);
+            }
         }
+        axes.left = stronger(axes.left, screen(gamepad.left_stick()));
+        axes.right = stronger(axes.right, screen(gamepad.right_stick()));
     }
-    if analog_triggers {
-        bits &= !(L2 | R2);
+    (pressed, axes.with_sticks_of(profile))
+}
+
+fn button_down(gamepad: &Gamepad, button: GamepadButton, profile: &Profile) -> bool {
+    let tapped = gamepad.just_pressed(button);
+    match button {
+        GamepadButton::LeftTrigger2 | GamepadButton::RightTrigger2 => {
+            let pulled = gamepad.get(button).unwrap_or(0.0) > profile.trigger_point();
+            pulled || (tapped && !gamepad.pressed(button))
+        }
+        _ => gamepad.pressed(button) || tapped,
     }
-    bits
+}
+
+fn stick_walk(stick: Vec2, deadzone: f32) -> Walk {
+    let len = stick.length();
+    if len < deadzone {
+        return Walk::default();
+    }
+    let dir = stick / len;
+    Walk {
+        forward: dir.y < -DIAGONAL,
+        back: dir.y > DIAGONAL,
+        left: dir.x < -DIAGONAL,
+        right: dir.x > DIAGONAL,
+    }
 }
 
 fn curve(stick: Vec2, profile: &Profile) -> Vec2 {
@@ -197,9 +149,10 @@ struct Modes {
 
 #[derive(Resource, Default)]
 pub(crate) struct Pad {
-    now: u32,
-    prev: u32,
-    blocked: u32,
+    buttons: ButtonInput<GamepadButton>,
+    blocked: HashSet<GamepadButton>,
+    walk: Walk,
+    axes: Axes,
     in_world: bool,
     sneak: bool,
     sprint: bool,
@@ -207,41 +160,60 @@ pub(crate) struct Pad {
     cursor: Option<Vec2>,
     next_step: f32,
     scroll: f32,
-    next_probe: f32,
 }
 
 impl Pad {
-    fn down(&self, bits: u32) -> bool {
-        self.now & bits != 0
+    fn down(&self, buttons: impl IntoIterator<Item = GamepadButton>) -> bool {
+        self.buttons.any_pressed(buttons)
     }
 
-    fn just(&self, bits: u32) -> bool {
-        self.now & !self.prev & bits != 0
+    fn just(&self, buttons: impl IntoIterator<Item = GamepadButton>) -> bool {
+        self.buttons.any_just_pressed(buttons)
     }
 
-    fn released(&self, bits: u32) -> bool {
-        self.prev & !self.now & bits != 0
+    fn released(&self, buttons: impl IntoIterator<Item = GamepadButton>) -> bool {
+        self.buttons.any_just_released(buttons)
     }
 
-    fn advance(&mut self, raw: u32, in_world: bool) {
-        let switched = in_world != self.in_world;
-        if switched {
+    fn advance(
+        &mut self,
+        pressed: impl IntoIterator<Item = GamepadButton>,
+        walk: Walk,
+        in_world: bool,
+    ) {
+        let pressed: HashSet<GamepadButton> = pressed.into_iter().collect();
+        if in_world != self.in_world {
             self.in_world = in_world;
-            self.blocked = raw & !STICK;
+            self.blocked = pressed.clone();
+            self.buttons.reset_all();
         }
-        self.blocked &= raw;
-        self.prev = if switched { 0 } else { self.now };
-        self.now = raw & !self.blocked;
+        self.blocked.retain(|button| pressed.contains(button));
+        self.buttons.clear();
+        let let_go: Vec<GamepadButton> = self
+            .buttons
+            .get_pressed()
+            .filter(|button| !pressed.contains(button))
+            .copied()
+            .collect();
+        for button in let_go {
+            self.buttons.release(button);
+        }
+        for button in pressed {
+            if !self.blocked.contains(&button) {
+                self.buttons.press(button);
+            }
+        }
+        self.walk = walk;
     }
 
-    fn capture(&mut self) -> Option<u32> {
-        let fresh = self.now & !self.prev & !STICK;
-        if fresh == 0 {
-            return None;
+    fn capture(&mut self) -> Option<GamepadButton> {
+        let captured = settings::bindable().find(|button| self.buttons.just_pressed(*button))?;
+        let fresh: Vec<GamepadButton> = self.buttons.get_just_pressed().copied().collect();
+        for button in fresh {
+            self.blocked.insert(button);
+            self.buttons.reset(button);
         }
-        self.blocked |= fresh;
-        self.now &= !fresh;
-        Some(1 << fresh.trailing_zeros())
+        Some(captured)
     }
 
     fn wants(&mut self, modes: Modes, map: &Profile) -> Vec<Want> {
@@ -253,12 +225,12 @@ impl Pad {
         };
         if !self.in_world {
             self.sprint = false;
-            want(self.down(B | START), Want::Escape);
+            want(self.down(CLOSE), Want::Escape);
             return wants;
         }
 
-        let sneak_button = map.button(PadAction::Sneak);
-        let sprint_button = map.button(PadAction::Sprint);
+        let sneak_button = [map.button(PadAction::Sneak)];
+        let sprint_button = [map.button(PadAction::Sprint)];
         let hold_sneak = modes.flying || modes.hold_sneak;
         if hold_sneak {
             self.sneak = false;
@@ -277,17 +249,17 @@ impl Pad {
             if self.just(sprint_button) {
                 self.sprint = true;
             }
-            if !self.down(FORWARD) {
+            if !self.walk.forward {
                 self.sprint = false;
             }
             self.sprint
         };
 
-        want(self.down(FORWARD), Want::Bind(Action::Forward));
-        want(self.down(BACK), Want::Bind(Action::Back));
-        want(self.down(STRAFE_LEFT), Want::Bind(Action::Left));
-        want(self.down(STRAFE_RIGHT), Want::Bind(Action::Right));
-        let down = |action: PadAction| self.down(map.button(action));
+        want(self.walk.forward, Want::Bind(Action::Forward));
+        want(self.walk.back, Want::Bind(Action::Back));
+        want(self.walk.left, Want::Bind(Action::Left));
+        want(self.walk.right, Want::Bind(Action::Right));
+        let down = |action: PadAction| self.down([map.button(action)]);
         want(down(PadAction::Jump), Want::Bind(Action::Jump));
         want(sneak, Want::Bind(Action::Sneak));
         want(sprint, Want::Bind(Action::Sprint));
@@ -310,9 +282,14 @@ impl Pad {
         let mut at = self.cursor.unwrap_or(size / 2.0);
         at += curve(axes.left, profile) * size.y * CURSOR_HEIGHTS_PER_SEC * dt;
 
-        let axis = |minus: u32, plus: u32| self.down(plus) as i32 - self.down(minus) as i32;
-        let step = Vec2::new(axis(LEFT, RIGHT) as f32, axis(UP, DOWN) as f32);
-        let first = self.just(UP | DOWN | LEFT | RIGHT);
+        let axis = |minus: GamepadButton, plus: GamepadButton| {
+            self.down([plus]) as i32 - self.down([minus]) as i32
+        };
+        let step = Vec2::new(
+            axis(GamepadButton::DPadLeft, GamepadButton::DPadRight) as f32,
+            axis(GamepadButton::DPadUp, GamepadButton::DPadDown) as f32,
+        );
+        let first = self.just(DPAD);
         if step != Vec2::ZERO && (first || now >= self.next_step) {
             at += step * CURSOR_STEP;
             let wait = if first {
@@ -342,7 +319,7 @@ fn hotbar_step(current: u8, step: i32) -> u8 {
 
 pub(crate) fn register(app: &mut App) {
     #[cfg(target_os = "android")]
-    android::install();
+    android::install(app);
     app.init_resource::<Pad>()
         .add_systems(PreUpdate, pad_keys.after(bevy::input::InputSystems))
         .add_systems(
@@ -357,28 +334,18 @@ pub(crate) fn register(app: &mut App) {
 
 fn pad_keys(
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    gamepads: Query<&Gamepad>,
     touches: Option<Res<Touches>>,
     mut lifecycle: bevy::ecs::message::MessageReader<bevy::window::AppLifecycle>,
     state: Res<GuiState>,
     shared: Res<Shared>,
     mut pad: ResMut<Pad>,
-    time: Res<Time>,
 ) {
     if lifecycle
         .read()
         .any(|e| *e == bevy::window::AppLifecycle::Suspended)
     {
-        *AXES.lock().unwrap() = Axes::REST;
         STORE.lock().unwrap().flush();
-    }
-    let now = time.elapsed_secs();
-    if *AXES.lock().unwrap() != Axes::REST && now >= pad.next_probe {
-        pad.next_probe = now + DEVICE_PROBE_SECS;
-        if device_gone() {
-            *AXES.lock().unwrap() = Axes::REST;
-            IN_USE.store(false, Ordering::Relaxed);
-            ANALOG_DEVICE.store(NO_DEVICE, Ordering::Relaxed);
-        }
     }
     let on_settings = state.screen == crate::gui::Screen::GamepadSettings;
     let (profile, capturing) = {
@@ -389,17 +356,20 @@ fn pad_keys(
         }
         (*store.profile(), store.capturing.is_some())
     };
-    let axes = AXES.lock().unwrap().with_sticks_of(&profile);
-    let analog_triggers = has_analog_triggers(&axes, DEVICE.load(Ordering::Relaxed));
-    let raw = key_bits(&keys, analog_triggers) | axis_bits(&axes, &profile);
-    if raw != 0 || axes.right.length() > profile.look_deadzone() {
+    let (pressed, axes) = read_pads(gamepads.iter(), &profile);
+    let walk = stick_walk(axes.left, profile.move_deadzone());
+    if !pressed.is_empty()
+        || walk != Walk::default()
+        || axes.right.length() > profile.look_deadzone()
+    {
         IN_USE.store(true, Ordering::Relaxed);
-    } else if touches.is_some_and(|t| t.any_just_pressed()) {
+    } else if gamepads.is_empty() || touches.is_some_and(|t| t.any_just_pressed()) {
         IN_USE.store(false, Ordering::Relaxed);
     }
 
     let pad = &mut *pad;
-    pad.advance(raw, !state.screen.is_open());
+    pad.axes = axes;
+    pad.advance(pressed, walk, !state.screen.is_open());
     if capturing && let Some(button) = pad.capture() {
         let mut store = STORE.lock().unwrap();
         if let Some(action) = store.capturing.take() {
@@ -455,18 +425,21 @@ fn pad_play(
         return;
     }
     let profile = *STORE.lock().unwrap().profile();
-    let axes = AXES.lock().unwrap().with_sticks_of(&profile);
+    let axes = pad.axes;
     let dt = time.delta_secs();
 
     if !in_world {
         let at = pad.point(&axes, input.size, dt, time.elapsed_secs(), &profile);
-        let left = A | Y;
-        crate::gui::render::point_with_pad(
+        crate::gui::gamepad_menu::point_with_pad(
             &mut input,
             at,
-            [pad.just(left), pad.down(left), pad.released(left)],
-            [pad.just(X), pad.down(X), pad.released(X)],
-            pad.down(Y) || pad.released(Y),
+            [pad.just(CLICK), pad.down(CLICK), pad.released(CLICK)],
+            [
+                pad.just(RIGHT_CLICK),
+                pad.down(RIGHT_CLICK),
+                pad.released(RIGHT_CLICK),
+            ],
+            pad.down(SHIFT) || pad.released(SHIFT),
             pad.scroll(&axes, dt, &profile),
         );
         return;
@@ -489,17 +462,17 @@ fn pad_play(
         apply_look(turn.x, turn.y, &mut angles, &shared, camera.free(), dt);
     }
 
-    let attack = profile.button(PadAction::Attack);
-    let use_item = profile.button(PadAction::Use);
+    let attack = [profile.button(PadAction::Attack)];
+    let use_item = [profile.button(PadAction::Use)];
     intent.hold(pad.down(attack), pad.down(use_item));
     intent.click(pad.just(attack), pad.just(use_item));
-    if pad.just(profile.button(PadAction::PickBlock)) {
+    if pad.just([profile.button(PadAction::PickBlock)]) {
         intent.pick(false);
     }
 
-    let step = pad.just(profile.button(PadAction::HotbarNext)) as i32
-        - pad.just(profile.button(PadAction::HotbarPrevious)) as i32;
-    let drop = pad.just(profile.button(PadAction::Drop));
+    let step = pad.just([profile.button(PadAction::HotbarNext)]) as i32
+        - pad.just([profile.button(PadAction::HotbarPrevious)]) as i32;
+    let drop = pad.just([profile.button(PadAction::Drop)]);
     if step == 0 && !drop {
         return;
     }
@@ -523,58 +496,18 @@ pub(crate) fn draw_cursor(p: &mut Painter, at: Vec2) {
     p.fill(x, y - 4.0, 1.0, 9.0, INK);
 }
 
-#[cfg(target_os = "android")]
-mod android {
-    use bevy::android::android_activity::input::{Axis, MotionEvent};
-    use bevy::math::Vec2;
-
-    use jni::{JValue, jni_sig, jni_str};
-
-    use super::{AXES, Axes, DEVICE, Ordering};
-
-    pub(super) fn install() {
-        bevy::android::android_activity::set_joystick_hook(on_motion);
-    }
-
-    pub(super) fn device_gone(id: i32) -> bool {
-        let gone = crate::platform::java::with_activity(|env, _| {
-            let device = env
-                .call_static_method(
-                    jni_str!("android/view/InputDevice"),
-                    jni_str!("getDevice"),
-                    jni_sig!("(I)Landroid/view/InputDevice;"),
-                    &[JValue::Int(id)],
-                )?
-                .l()?;
-            Ok(device.is_null())
-        });
-        matches!(gone, Some(Ok(true)))
-    }
-
-    fn on_motion(event: &MotionEvent<'_>) {
-        if event.pointer_count() == 0 {
-            return;
-        }
-        DEVICE.store(event.device_id(), Ordering::Relaxed);
-        let pointer = event.pointer_at_index(0);
-        let axis = |axis: Axis| pointer.axis_value(axis);
-        *AXES.lock().unwrap() = Axes {
-            left: Vec2::new(axis(Axis::X), axis(Axis::Y)),
-            right: Vec2::new(axis(Axis::Z), axis(Axis::Rz)),
-            l2: axis(Axis::Ltrigger).max(axis(Axis::Brake)),
-            r2: axis(Axis::Rtrigger).max(axis(Axis::Gas)),
-            hat: Vec2::new(axis(Axis::HatX), axis(Axis::HatY)),
-        };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use GamepadButton::{
+        DPadRight, East, LeftThumb, LeftTrigger, LeftTrigger2, North, RightThumb, RightTrigger2,
+        South,
+    };
+    use bevy::input::gamepad::GamepadAxis;
 
     fn pad_in_world() -> Pad {
         let mut pad = Pad::default();
-        pad.advance(0, true);
+        pad.advance([], STILL, true);
         pad
     }
 
@@ -590,6 +523,16 @@ mod tests {
 
     const DEFAULT: &Profile = &Profile::DEFAULT;
     const MOVE: f32 = 0.3;
+    const STILL: Walk = Walk {
+        forward: false,
+        back: false,
+        left: false,
+        right: false,
+    };
+    const FORWARD: Walk = Walk {
+        forward: true,
+        ..STILL
+    };
     const ON_FOOT: Modes = Modes {
         flying: false,
         toggle_sprint: false,
@@ -601,58 +544,75 @@ mod tests {
     };
 
     #[test]
+    fn two_gamepads_fold_into_one_set_of_buttons_and_sticks() {
+        let mut first = Gamepad::default();
+        first.digital_mut().press(South);
+        first.analog_mut().set(GamepadAxis::LeftStickY, 1.0);
+        first.analog_mut().set(GamepadAxis::RightStickX, 0.2);
+        let mut second = Gamepad::default();
+        second.digital_mut().press(East);
+        second.digital_mut().release(East);
+        second.analog_mut().set(GamepadAxis::LeftStickX, 0.3);
+        second.analog_mut().set(GamepadAxis::RightStickX, -0.8);
+
+        let (pressed, axes) = read_pads([&first, &second], DEFAULT);
+        assert_eq!(pressed.len(), 2);
+        assert!(pressed.contains(&South) && pressed.contains(&East));
+        assert_eq!(axes.left, Vec2::new(0.0, -1.0));
+        assert_eq!(axes.right, Vec2::new(-0.8, 0.0));
+
+        let swapped = Profile {
+            swap_sticks: true,
+            ..Profile::DEFAULT
+        };
+        let (_, axes) = read_pads([&first, &second], &swapped);
+        assert_eq!(axes.right, Vec2::new(0.0, -1.0));
+    }
+
+    #[test]
     fn the_sneak_button_holds_when_the_sneak_option_says_hold() {
         let hold = Modes {
             hold_sneak: true,
             ..ON_FOOT
         };
         let mut pad = pad_in_world();
-        pad.advance(THUMBR, true);
+        pad.advance([RightThumb], STILL, true);
         assert_eq!(binds(&pad.wants(hold, DEFAULT)), [Action::Sneak]);
-        pad.advance(0, true);
+        pad.advance([], STILL, true);
         assert!(pad.wants(hold, DEFAULT).is_empty());
     }
 
     #[test]
-    fn an_analog_trigger_ignores_its_key() {
-        let mut keys = ButtonInput::<KeyCode>::default();
-        for (code, bit) in ANDROID_KEYS {
-            if bit & (R2 | A) != 0 {
-                keys.press(KeyCode::Unidentified(NativeKeyCode::Android(code)));
-            }
-        }
-        assert_eq!(key_bits(&keys, false), R2 | A);
-        assert_eq!(key_bits(&keys, true), A);
-    }
-
-    #[test]
-    fn only_the_gamepad_that_moved_a_trigger_axis_has_analog_triggers() {
-        let pulled = Axes {
-            r2: 0.2,
-            ..Axes::REST
-        };
-        assert!(!has_analog_triggers(&Axes::REST, 7));
-        assert!(has_analog_triggers(&pulled, 7));
-        assert!(has_analog_triggers(&Axes::REST, 7));
-        assert!(!has_analog_triggers(&Axes::REST, 8));
-    }
-
-    #[test]
     fn a_resting_stick_moves_nothing() {
-        assert_eq!(stick_bits(Vec2::new(0.1, -0.2), MOVE), 0);
+        assert_eq!(stick_walk(Vec2::new(0.1, -0.2), MOVE), STILL);
         assert_eq!(curve(Vec2::new(0.05, 0.05), DEFAULT), Vec2::ZERO);
     }
 
     #[test]
     fn the_stick_walks_in_eight_directions() {
-        assert_eq!(stick_bits(Vec2::new(0.0, -1.0), MOVE), FORWARD);
-        assert_eq!(stick_bits(Vec2::new(0.0, 1.0), MOVE), BACK);
-        assert_eq!(stick_bits(Vec2::new(-1.0, 0.0), MOVE), STRAFE_LEFT);
+        assert_eq!(stick_walk(Vec2::new(0.0, -1.0), MOVE), FORWARD);
         assert_eq!(
-            stick_bits(Vec2::new(0.7, -0.7), MOVE),
-            FORWARD | STRAFE_RIGHT
+            stick_walk(Vec2::new(0.0, 1.0), MOVE),
+            Walk {
+                back: true,
+                ..STILL
+            }
         );
-        assert_eq!(stick_bits(Vec2::new(0.2, -0.9), MOVE), FORWARD);
+        assert_eq!(
+            stick_walk(Vec2::new(-1.0, 0.0), MOVE),
+            Walk {
+                left: true,
+                ..STILL
+            }
+        );
+        assert_eq!(
+            stick_walk(Vec2::new(0.7, -0.7), MOVE),
+            Walk {
+                right: true,
+                ..FORWARD
+            }
+        );
+        assert_eq!(stick_walk(Vec2::new(0.2, -0.9), MOVE), FORWARD);
     }
 
     #[test]
@@ -684,29 +644,34 @@ mod tests {
     }
 
     #[test]
-    fn triggers_and_hat_read_as_buttons() {
-        let axes = Axes {
-            r2: 0.9,
-            hat: Vec2::new(-1.0, 1.0),
-            ..Axes::REST
-        };
-        assert_eq!(axis_bits(&axes, DEFAULT), R2 | LEFT | DOWN);
+    fn a_trigger_reads_by_its_analog_value_or_a_tap() {
+        let mut gamepad = Gamepad::default();
+        gamepad.analog_mut().set(RightTrigger2, 0.9);
+        gamepad.digital_mut().press(LeftTrigger2);
+        gamepad.digital_mut().release(LeftTrigger2);
+        let (pressed, _) = read_pads([&gamepad], DEFAULT);
+        assert_eq!(
+            HashSet::from_iter(pressed),
+            HashSet::from([LeftTrigger2, RightTrigger2])
+        );
     }
 
     #[test]
     fn the_deadzones_follow_the_profile() {
-        let axes = Axes {
-            left: Vec2::new(0.0, -0.4),
-            l2: 0.3,
-            ..Axes::REST
+        let mut gamepad = Gamepad::default();
+        gamepad.analog_mut().set(GamepadAxis::LeftStickY, 0.4);
+        gamepad.analog_mut().set(LeftTrigger2, 0.3);
+        let read = |profile: &Profile| {
+            let (pressed, axes) = read_pads([&gamepad], profile);
+            (pressed, stick_walk(axes.left, profile.move_deadzone()))
         };
-        assert_eq!(axis_bits(&axes, DEFAULT), FORWARD);
+        assert_eq!(read(DEFAULT), (vec![], FORWARD));
         let profile = Profile {
             move_deadzone_pct: 60,
             trigger_point_pct: 20,
             ..Profile::DEFAULT
         };
-        assert_eq!(axis_bits(&axes, &profile), L2);
+        assert_eq!(read(&profile), (vec![LeftTrigger2], STILL));
     }
 
     #[test]
@@ -714,7 +679,6 @@ mod tests {
         let axes = Axes {
             left: Vec2::new(0.0, -1.0),
             right: Vec2::new(1.0, 0.0),
-            ..Axes::REST
         };
         assert_eq!(axes.with_sticks_of(DEFAULT), axes);
         let profile = Profile {
@@ -728,53 +692,53 @@ mod tests {
     #[test]
     fn a_rebound_action_follows_its_button() {
         let mut profile = Profile::DEFAULT;
-        profile.bind(PadAction::Jump, B);
-        profile.bind(PadAction::Sneak, L1);
+        profile.bind(PadAction::Jump, East);
+        profile.bind(PadAction::Sneak, LeftTrigger);
         let mut pad = pad_in_world();
-        pad.advance(B, true);
+        pad.advance([East], STILL, true);
         assert_eq!(binds(&pad.wants(ON_FOOT, &profile)), [Action::Jump]);
-        pad.advance(A | THUMBR, true);
+        pad.advance([South, RightThumb], STILL, true);
         assert!(pad.wants(ON_FOOT, &profile).is_empty());
-        pad.advance(L1, true);
+        pad.advance([LeftTrigger], STILL, true);
         assert_eq!(binds(&pad.wants(ON_FOOT, &profile)), [Action::Sneak]);
     }
 
     #[test]
     fn a_captured_button_does_nothing_until_it_is_let_go() {
         let mut pad = Pad::default();
-        pad.advance(0, false);
+        pad.advance([], STILL, false);
         assert_eq!(pad.capture(), None);
-        pad.advance(FORWARD, false);
+        pad.advance([], FORWARD, false);
         assert_eq!(pad.capture(), None);
 
-        pad.advance(B, false);
-        assert_eq!(pad.capture(), Some(B));
+        pad.advance([East], STILL, false);
+        assert_eq!(pad.capture(), Some(East));
         assert!(pad.wants(ON_FOOT, DEFAULT).is_empty());
-        pad.advance(B, false);
-        assert!(!pad.down(B) && pad.capture().is_none());
-        pad.advance(0, false);
-        assert!(!pad.released(B));
-        pad.advance(B, false);
+        pad.advance([East], STILL, false);
+        assert!(!pad.down([East]) && pad.capture().is_none());
+        pad.advance([], STILL, false);
+        assert!(!pad.released([East]));
+        pad.advance([East], STILL, false);
         assert_eq!(pad.wants(ON_FOOT, DEFAULT), [Want::Escape]);
     }
 
     #[test]
     fn a_button_held_across_a_screen_change_waits_for_its_release() {
         let mut pad = Pad::default();
-        pad.advance(B, false);
-        pad.advance(B, true);
-        assert!(!pad.down(B) && !pad.just(B) && !pad.released(B));
-        pad.advance(0, true);
-        assert!(!pad.released(B));
-        pad.advance(B, true);
-        assert!(pad.just(B));
+        pad.advance([East], STILL, false);
+        pad.advance([East], STILL, true);
+        assert!(!pad.down([East]) && !pad.just([East]) && !pad.released([East]));
+        pad.advance([], STILL, true);
+        assert!(!pad.released([East]));
+        pad.advance([East], STILL, true);
+        assert!(pad.just([East]));
     }
 
     #[test]
     fn the_stick_carries_across_a_screen_change() {
         let mut pad = Pad::default();
-        pad.advance(FORWARD | A, false);
-        pad.advance(FORWARD | A, true);
+        pad.advance([South], FORWARD, false);
+        pad.advance([South], FORWARD, true);
         assert_eq!(
             binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward]
@@ -784,45 +748,45 @@ mod tests {
     #[test]
     fn the_right_stick_click_toggles_sneak_on_foot_and_holds_it_in_flight() {
         let mut pad = pad_in_world();
-        pad.advance(THUMBR, true);
+        pad.advance([RightThumb], STILL, true);
         assert_eq!(
             binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Sneak]
         );
-        pad.advance(0, true);
+        pad.advance([], STILL, true);
         assert_eq!(
             binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Sneak]
         );
-        pad.advance(THUMBR, true);
+        pad.advance([RightThumb], STILL, true);
         assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
 
-        pad.advance(0, true);
-        pad.advance(THUMBR, true);
+        pad.advance([], STILL, true);
+        pad.advance([RightThumb], STILL, true);
         assert_eq!(
             binds(&pad.wants(FLYING, &Profile::DEFAULT)),
             [Action::Sneak]
         );
-        pad.advance(0, true);
+        pad.advance([], STILL, true);
         assert!(pad.wants(FLYING, &Profile::DEFAULT).is_empty());
     }
 
     #[test]
     fn the_left_stick_click_sprints_until_the_stick_lets_go() {
         let mut pad = pad_in_world();
-        pad.advance(FORWARD | THUMBL, true);
+        pad.advance([LeftThumb], FORWARD, true);
         assert_eq!(
             binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward, Action::Sprint]
         );
-        pad.advance(FORWARD, true);
+        pad.advance([], FORWARD, true);
         assert_eq!(
             binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward, Action::Sprint]
         );
-        pad.advance(0, true);
+        pad.advance([], STILL, true);
         assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
-        pad.advance(FORWARD, true);
+        pad.advance([], FORWARD, true);
         assert_eq!(
             binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward]
@@ -832,36 +796,34 @@ mod tests {
     #[test]
     fn in_a_screen_only_escape_reaches_the_keyboard() {
         let mut pad = Pad::default();
-        pad.advance(0, false);
-        pad.advance(A | Y | FORWARD, false);
+        pad.advance([], STILL, false);
+        pad.advance([South, North], FORWARD, false);
         assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
-        pad.advance(B, false);
+        pad.advance([East], STILL, false);
         assert_eq!(pad.wants(ON_FOOT, &Profile::DEFAULT), [Want::Escape]);
     }
 
     #[test]
     fn the_cursor_starts_centred_steps_by_a_slot_and_stays_on_screen() {
         let size = Vec2::new(400.0, 200.0);
+        let rest = Axes::default();
         let mut pad = Pad::default();
-        pad.advance(0, false);
-        assert_eq!(
-            pad.point(&Axes::REST, size, 0.016, 0.0, DEFAULT),
-            size / 2.0
-        );
+        pad.advance([], STILL, false);
+        assert_eq!(pad.point(&rest, size, 0.016, 0.0, DEFAULT), size / 2.0);
 
-        pad.advance(RIGHT, false);
-        let stepped = pad.point(&Axes::REST, size, 0.016, 1.0, DEFAULT);
+        pad.advance([DPadRight], STILL, false);
+        let stepped = pad.point(&rest, size, 0.016, 1.0, DEFAULT);
         assert_eq!(stepped, size / 2.0 + Vec2::new(CURSOR_STEP, 0.0));
-        pad.advance(RIGHT, false);
-        assert_eq!(pad.point(&Axes::REST, size, 0.016, 1.1, DEFAULT), stepped);
+        pad.advance([DPadRight], STILL, false);
+        assert_eq!(pad.point(&rest, size, 0.016, 1.1, DEFAULT), stepped);
         assert_eq!(
-            pad.point(&Axes::REST, size, 0.016, 1.0 + STEP_REPEAT_DELAY, DEFAULT),
+            pad.point(&rest, size, 0.016, 1.0 + STEP_REPEAT_DELAY, DEFAULT),
             stepped + Vec2::new(CURSOR_STEP, 0.0)
         );
 
         let push = Axes {
             left: Vec2::new(1.0, 1.0),
-            ..Axes::REST
+            ..rest
         };
         for _ in 0..600 {
             pad.point(&push, size, 0.016, 5.0, DEFAULT);
@@ -874,7 +836,7 @@ mod tests {
         let mut pad = Pad::default();
         let up = Axes {
             right: Vec2::new(0.0, -1.0),
-            ..Axes::REST
+            ..Axes::default()
         };
         let total: f32 = (0..60).map(|_| pad.scroll(&up, 1.0 / 60.0, DEFAULT)).sum();
         assert!((total - SCROLL_NOTCHES_PER_SEC).abs() <= 1.0);
