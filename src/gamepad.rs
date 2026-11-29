@@ -1,7 +1,7 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use bevy::input::ButtonInput;
 use bevy::input::keyboard::{KeyCode, NativeKeyCode};
@@ -38,6 +38,16 @@ impl Axes {
 
 static AXES: Mutex<Axes> = Mutex::new(Axes::REST);
 static IN_USE: AtomicBool = AtomicBool::new(false);
+static DEVICE: AtomicI32 = AtomicI32::new(0);
+
+const DEVICE_PROBE_SECS: f32 = 0.5;
+
+fn device_gone() -> bool {
+    #[cfg(target_os = "android")]
+    return android::device_gone(DEVICE.load(Ordering::Relaxed));
+    #[cfg(not(target_os = "android"))]
+    false
+}
 
 pub(crate) fn in_use() -> bool {
     IN_USE.load(Ordering::Relaxed)
@@ -166,6 +176,7 @@ pub(crate) struct Pad {
     cursor: Option<Vec2>,
     next_step: f32,
     scroll: f32,
+    next_probe: f32,
 }
 
 impl Pad {
@@ -296,12 +307,22 @@ fn pad_keys(
     state: Res<GuiState>,
     shared: Res<Shared>,
     mut pad: ResMut<Pad>,
+    time: Res<Time>,
 ) {
     if lifecycle
         .read()
         .any(|e| *e == bevy::window::AppLifecycle::Suspended)
     {
         *AXES.lock().unwrap() = Axes::REST;
+    }
+    // A gamepad that disconnects sends no event that centres its axes.
+    let now = time.elapsed_secs();
+    if *AXES.lock().unwrap() != Axes::REST && now >= pad.next_probe {
+        pad.next_probe = now + DEVICE_PROBE_SECS;
+        if device_gone() {
+            *AXES.lock().unwrap() = Axes::REST;
+            IN_USE.store(false, Ordering::Relaxed);
+        }
     }
     let axes = *AXES.lock().unwrap();
     let raw = key_bits(&keys) | axis_bits(&axes);
@@ -426,16 +447,34 @@ mod android {
     use bevy::android::android_activity::input::{Axis, MotionEvent};
     use bevy::math::Vec2;
 
-    use super::{AXES, Axes};
+    use jni::{JValue, jni_sig, jni_str};
+
+    use super::{AXES, Axes, DEVICE, Ordering};
 
     pub(super) fn install() {
         bevy::android::android_activity::set_joystick_hook(on_motion);
+    }
+
+    pub(super) fn device_gone(id: i32) -> bool {
+        let gone = crate::platform::java::with_activity(|env, _| {
+            let device = env
+                .call_static_method(
+                    jni_str!("android/view/InputDevice"),
+                    jni_str!("getDevice"),
+                    jni_sig!("(I)Landroid/view/InputDevice;"),
+                    &[JValue::Int(id)],
+                )?
+                .l()?;
+            Ok(device.is_null())
+        });
+        matches!(gone, Some(Ok(true)))
     }
 
     fn on_motion(event: &MotionEvent<'_>) {
         if event.pointer_count() == 0 {
             return;
         }
+        DEVICE.store(event.device_id(), Ordering::Relaxed);
         let pointer = event.pointer_at_index(0);
         let axis = |axis: Axis| pointer.axis_value(axis);
         *AXES.lock().unwrap() = Axes {
