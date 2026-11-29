@@ -17,6 +17,10 @@ use crate::renderer::input::{CameraAngles, CameraView, HOTBAR_SLOTS, apply_look}
 use crate::renderer::systems::Shared;
 use crate::session::{DropRequest, Gamemode};
 
+pub(crate) mod settings;
+
+use settings::{PadAction, Profile, STORE};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Axes {
     left: Vec2,
@@ -34,6 +38,17 @@ impl Axes {
         r2: 0.0,
         hat: Vec2::ZERO,
     };
+
+    fn with_sticks_of(self, profile: &Profile) -> Axes {
+        if !profile.swap_sticks {
+            return self;
+        }
+        Axes {
+            left: self.right,
+            right: self.left,
+            ..self
+        }
+    }
 }
 
 static AXES: Mutex<Axes> = Mutex::new(Axes::REST);
@@ -93,9 +108,7 @@ const ANDROID_KEYS: [(u32, u32); 12] = [
     (109, SELECT),
 ];
 
-const MOVE_DEADZONE: f32 = 0.3;
-const LOOK_DEADZONE: f32 = 0.12;
-const AXIS_PRESSED: f32 = 0.5;
+const HAT_PRESSED: f32 = 0.5;
 const DIAGONAL: f32 = 0.383;
 const LOOK_DEGREES_PER_SEC: Vec2 = Vec2::new(220.0, 140.0);
 const CURSOR_HEIGHTS_PER_SEC: f32 = 0.9;
@@ -104,9 +117,9 @@ const STEP_REPEAT_DELAY: f32 = 0.35;
 const STEP_REPEAT: f32 = 0.09;
 const SCROLL_NOTCHES_PER_SEC: f32 = 14.0;
 
-fn stick_bits(stick: Vec2) -> u32 {
+fn stick_bits(stick: Vec2, deadzone: f32) -> u32 {
     let len = stick.length();
-    if len < MOVE_DEADZONE {
+    if len < deadzone {
         return 0;
     }
     let dir = stick / len;
@@ -124,19 +137,19 @@ fn stick_bits(stick: Vec2) -> u32 {
     bits
 }
 
-fn axis_bits(axes: &Axes) -> u32 {
-    let mut bits = stick_bits(axes.left);
+fn axis_bits(axes: &Axes, profile: &Profile) -> u32 {
+    let mut bits = stick_bits(axes.left, profile.move_deadzone());
     let mut set = |on: bool, bit: u32| {
         if on {
             bits |= bit;
         }
     };
-    set(axes.l2 > AXIS_PRESSED, L2);
-    set(axes.r2 > AXIS_PRESSED, R2);
-    set(axes.hat.x < -AXIS_PRESSED, LEFT);
-    set(axes.hat.x > AXIS_PRESSED, RIGHT);
-    set(axes.hat.y < -AXIS_PRESSED, UP);
-    set(axes.hat.y > AXIS_PRESSED, DOWN);
+    set(axes.l2 > profile.trigger_point(), L2);
+    set(axes.r2 > profile.trigger_point(), R2);
+    set(axes.hat.x < -HAT_PRESSED, LEFT);
+    set(axes.hat.x > HAT_PRESSED, RIGHT);
+    set(axes.hat.y < -HAT_PRESSED, UP);
+    set(axes.hat.y > HAT_PRESSED, DOWN);
     bits
 }
 
@@ -161,13 +174,14 @@ fn key_bits(keys: &ButtonInput<KeyCode>, analog_triggers: bool) -> u32 {
     bits
 }
 
-fn curve(stick: Vec2, deadzone: f32) -> Vec2 {
+fn curve(stick: Vec2, profile: &Profile) -> Vec2 {
+    let deadzone = profile.look_deadzone();
     let len = stick.length();
     if len <= deadzone {
         return Vec2::ZERO;
     }
     let t = ((len - deadzone) / (1.0 - deadzone)).min(1.0);
-    stick / len * (t * t)
+    stick / len * t.powf(profile.look_exponent())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,7 +236,17 @@ impl Pad {
         self.now = raw & !self.blocked;
     }
 
-    fn wants(&mut self, modes: Modes) -> Vec<Want> {
+    fn capture(&mut self) -> Option<u32> {
+        let fresh = self.now & !self.prev & !STICK;
+        if fresh == 0 {
+            return None;
+        }
+        self.blocked |= fresh;
+        self.now &= !fresh;
+        Some(1 << fresh.trailing_zeros())
+    }
+
+    fn wants(&mut self, modes: Modes, map: &Profile) -> Vec<Want> {
         let mut wants = Vec::new();
         let mut want = |on: bool, w: Want| {
             if on {
@@ -235,22 +259,24 @@ impl Pad {
             return wants;
         }
 
+        let sneak_button = map.button(PadAction::Sneak);
+        let sprint_button = map.button(PadAction::Sprint);
         let hold_sneak = modes.flying || modes.hold_sneak;
         if hold_sneak {
             self.sneak = false;
-        } else if self.just(THUMBR) {
+        } else if self.just(sneak_button) {
             self.sneak = !self.sneak;
         }
         let sneak = if hold_sneak {
-            self.down(THUMBR)
+            self.down(sneak_button)
         } else {
             self.sneak
         };
 
         let sprint = if modes.toggle_sprint {
-            self.down(THUMBL)
+            self.down(sprint_button)
         } else {
-            if self.just(THUMBL) {
+            if self.just(sprint_button) {
                 self.sprint = true;
             }
             if !self.down(FORWARD) {
@@ -263,21 +289,28 @@ impl Pad {
         want(self.down(BACK), Want::Bind(Action::Back));
         want(self.down(STRAFE_LEFT), Want::Bind(Action::Left));
         want(self.down(STRAFE_RIGHT), Want::Bind(Action::Right));
-        want(self.down(A), Want::Bind(Action::Jump));
+        let down = |action: PadAction| self.down(map.button(action));
+        want(down(PadAction::Jump), Want::Bind(Action::Jump));
         want(sneak, Want::Bind(Action::Sneak));
         want(sprint, Want::Bind(Action::Sprint));
-        want(self.down(Y), Want::Bind(Action::Inventory));
-        want(self.down(X), Want::Bind(Action::SwapOffhand));
-        want(self.down(UP), Want::Bind(Action::TogglePerspective));
-        want(self.down(RIGHT), Want::Bind(Action::Chat));
-        want(self.down(SELECT), Want::Bind(Action::PlayerList));
-        want(self.down(START), Want::Escape);
+        want(down(PadAction::Inventory), Want::Bind(Action::Inventory));
+        want(
+            down(PadAction::SwapOffhand),
+            Want::Bind(Action::SwapOffhand),
+        );
+        want(
+            down(PadAction::Perspective),
+            Want::Bind(Action::TogglePerspective),
+        );
+        want(down(PadAction::Chat), Want::Bind(Action::Chat));
+        want(down(PadAction::PlayerList), Want::Bind(Action::PlayerList));
+        want(down(PadAction::Pause), Want::Escape);
         wants
     }
 
-    fn point(&mut self, axes: &Axes, size: Vec2, dt: f32, now: f32) -> Vec2 {
+    fn point(&mut self, axes: &Axes, size: Vec2, dt: f32, now: f32, profile: &Profile) -> Vec2 {
         let mut at = self.cursor.unwrap_or(size / 2.0);
-        at += curve(axes.left, LOOK_DEADZONE) * size.y * CURSOR_HEIGHTS_PER_SEC * dt;
+        at += curve(axes.left, profile) * size.y * CURSOR_HEIGHTS_PER_SEC * dt;
 
         let axis = |minus: u32, plus: u32| self.down(plus) as i32 - self.down(minus) as i32;
         let step = Vec2::new(axis(LEFT, RIGHT) as f32, axis(UP, DOWN) as f32);
@@ -297,8 +330,8 @@ impl Pad {
         at
     }
 
-    fn scroll(&mut self, axes: &Axes, dt: f32) -> f32 {
-        self.scroll -= curve(axes.right, LOOK_DEADZONE).y * SCROLL_NOTCHES_PER_SEC * dt;
+    fn scroll(&mut self, axes: &Axes, dt: f32, profile: &Profile) -> f32 {
+        self.scroll -= curve(axes.right, profile).y * SCROLL_NOTCHES_PER_SEC * dt;
         let notches = self.scroll.trunc();
         self.scroll -= notches;
         notches
@@ -338,6 +371,7 @@ fn pad_keys(
         .any(|e| *e == bevy::window::AppLifecycle::Suspended)
     {
         *AXES.lock().unwrap() = Axes::REST;
+        STORE.lock().unwrap().flush();
     }
     let now = time.elapsed_secs();
     if *AXES.lock().unwrap() != Axes::REST && now >= pad.next_probe {
@@ -348,10 +382,22 @@ fn pad_keys(
             ANALOG_DEVICE.store(NO_DEVICE, Ordering::Relaxed);
         }
     }
-    let axes = *AXES.lock().unwrap();
+    #[cfg(target_os = "android")]
+    let on_settings = state.screen == crate::gui::Screen::GamepadSettings;
+    #[cfg(not(target_os = "android"))]
+    let on_settings = false;
+    let (profile, capturing) = {
+        let mut store = STORE.lock().unwrap();
+        if !on_settings {
+            store.capturing = None;
+            store.flush();
+        }
+        (*store.profile(), store.capturing.is_some())
+    };
+    let axes = AXES.lock().unwrap().with_sticks_of(&profile);
     let analog_triggers = has_analog_triggers(&axes, DEVICE.load(Ordering::Relaxed));
-    let raw = key_bits(&keys, analog_triggers) | axis_bits(&axes);
-    if raw != 0 || axes.right.length() > LOOK_DEADZONE {
+    let raw = key_bits(&keys, analog_triggers) | axis_bits(&axes, &profile);
+    if raw != 0 || axes.right.length() > profile.look_deadzone() {
         IN_USE.store(true, Ordering::Relaxed);
     } else if touches.is_some_and(|t| t.any_just_pressed()) {
         IN_USE.store(false, Ordering::Relaxed);
@@ -359,13 +405,20 @@ fn pad_keys(
 
     let pad = &mut *pad;
     pad.advance(raw, !state.screen.is_open());
+    if capturing && let Some(button) = pad.capture() {
+        let mut store = STORE.lock().unwrap();
+        if let Some(action) = store.capturing.take() {
+            store.profile_mut().bind(action, button);
+            store.save();
+        }
+    }
     let modes = Modes {
         flying: pad.in_world && shared.0.lock().unwrap().session.flying,
         toggle_sprint: state.options.toggle_sprint,
         hold_sneak: state.options.touch_sneak == crate::gui::TouchSneak::Hold,
     };
     let wanted: Vec<KeyCode> = pad
-        .wants(modes)
+        .wants(modes, &profile)
         .into_iter()
         .filter_map(|want| match want {
             Want::Escape => Some(KeyCode::Escape),
@@ -406,11 +459,12 @@ fn pad_play(
     if in_world != pad.in_world || !in_use() {
         return;
     }
-    let axes = *AXES.lock().unwrap();
+    let profile = *STORE.lock().unwrap().profile();
+    let axes = AXES.lock().unwrap().with_sticks_of(&profile);
     let dt = time.delta_secs();
 
     if !in_world {
-        let at = pad.point(&axes, input.size, dt, time.elapsed_secs());
+        let at = pad.point(&axes, input.size, dt, time.elapsed_secs(), &profile);
         let left = A | Y;
         crate::gui::render::point_with_pad(
             &mut input,
@@ -418,14 +472,14 @@ fn pad_play(
             [pad.just(left), pad.down(left), pad.released(left)],
             [pad.just(X), pad.down(X), pad.released(X)],
             pad.down(Y) || pad.released(Y),
-            pad.scroll(&axes, dt),
+            pad.scroll(&axes, dt, &profile),
         );
         return;
     }
     pad.cursor = None;
     pad.scroll = 0.0;
 
-    let mut turn = curve(axes.right, LOOK_DEADZONE)
+    let mut turn = curve(axes.right, &profile)
         * LOOK_DEGREES_PER_SEC
         * dt
         * crate::renderer::input::look_multiplier()
@@ -440,14 +494,17 @@ fn pad_play(
         apply_look(turn.x, turn.y, &mut angles, &shared, camera.free(), dt);
     }
 
-    intent.hold(pad.down(R2), pad.down(L2));
-    intent.click(pad.just(R2), pad.just(L2));
-    if pad.just(DOWN) {
+    let attack = profile.button(PadAction::Attack);
+    let use_item = profile.button(PadAction::Use);
+    intent.hold(pad.down(attack), pad.down(use_item));
+    intent.click(pad.just(attack), pad.just(use_item));
+    if pad.just(profile.button(PadAction::PickBlock)) {
         intent.pick(false);
     }
 
-    let step = pad.just(R1) as i32 - pad.just(L1) as i32;
-    let drop = pad.just(B);
+    let step = pad.just(profile.button(PadAction::HotbarNext)) as i32
+        - pad.just(profile.button(PadAction::HotbarPrevious)) as i32;
+    let drop = pad.just(profile.button(PadAction::Drop));
     if step == 0 && !drop {
         return;
     }
@@ -536,6 +593,8 @@ mod tests {
             .collect()
     }
 
+    const DEFAULT: &Profile = &Profile::DEFAULT;
+    const MOVE: f32 = 0.3;
     const ON_FOOT: Modes = Modes {
         flying: false,
         toggle_sprint: false,
@@ -554,9 +613,9 @@ mod tests {
         };
         let mut pad = pad_in_world();
         pad.advance(THUMBR, true);
-        assert_eq!(binds(&pad.wants(hold)), [Action::Sneak]);
+        assert_eq!(binds(&pad.wants(hold, DEFAULT)), [Action::Sneak]);
         pad.advance(0, true);
-        assert!(pad.wants(hold).is_empty());
+        assert!(pad.wants(hold, DEFAULT).is_empty());
     }
 
     #[test]
@@ -585,29 +644,48 @@ mod tests {
 
     #[test]
     fn a_resting_stick_moves_nothing() {
-        assert_eq!(stick_bits(Vec2::new(0.1, -0.2)), 0);
-        assert_eq!(curve(Vec2::new(0.05, 0.05), LOOK_DEADZONE), Vec2::ZERO);
+        assert_eq!(stick_bits(Vec2::new(0.1, -0.2), MOVE), 0);
+        assert_eq!(curve(Vec2::new(0.05, 0.05), DEFAULT), Vec2::ZERO);
     }
 
     #[test]
     fn the_stick_walks_in_eight_directions() {
-        assert_eq!(stick_bits(Vec2::new(0.0, -1.0)), FORWARD);
-        assert_eq!(stick_bits(Vec2::new(0.0, 1.0)), BACK);
-        assert_eq!(stick_bits(Vec2::new(-1.0, 0.0)), STRAFE_LEFT);
-        assert_eq!(stick_bits(Vec2::new(0.7, -0.7)), FORWARD | STRAFE_RIGHT);
-        assert_eq!(stick_bits(Vec2::new(0.2, -0.9)), FORWARD);
+        assert_eq!(stick_bits(Vec2::new(0.0, -1.0), MOVE), FORWARD);
+        assert_eq!(stick_bits(Vec2::new(0.0, 1.0), MOVE), BACK);
+        assert_eq!(stick_bits(Vec2::new(-1.0, 0.0), MOVE), STRAFE_LEFT);
+        assert_eq!(
+            stick_bits(Vec2::new(0.7, -0.7), MOVE),
+            FORWARD | STRAFE_RIGHT
+        );
+        assert_eq!(stick_bits(Vec2::new(0.2, -0.9), MOVE), FORWARD);
     }
 
     #[test]
     fn the_look_curve_is_slow_near_the_centre_and_full_at_the_edge() {
-        let half = curve(Vec2::new(0.56, 0.0), LOOK_DEADZONE);
+        let half = curve(Vec2::new(0.56, 0.0), DEFAULT);
         assert!((half.x - 0.25).abs() < 1e-4);
-        assert_eq!(
-            curve(Vec2::new(0.0, -1.0), LOOK_DEADZONE),
-            Vec2::new(0.0, -1.0)
-        );
-        let corner = curve(Vec2::new(1.0, 1.0), LOOK_DEADZONE).length();
+        assert_eq!(curve(Vec2::new(0.0, -1.0), DEFAULT), Vec2::new(0.0, -1.0));
+        let corner = curve(Vec2::new(1.0, 1.0), DEFAULT).length();
         assert!((corner - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_look_curve_follows_the_profile() {
+        let linear = Profile {
+            look_curve_tenths: 10,
+            look_deadzone_pct: 20,
+            ..Profile::DEFAULT
+        };
+        assert_eq!(curve(Vec2::new(0.15, 0.0), &linear), Vec2::ZERO);
+        let half = curve(Vec2::new(0.6, 0.0), &linear);
+        assert!((half.x - 0.5).abs() < 1e-4);
+
+        let cubic = Profile {
+            look_curve_tenths: 30,
+            ..linear
+        };
+        let half = curve(Vec2::new(0.6, 0.0), &cubic);
+        assert!((half.x - 0.125).abs() < 1e-4);
     }
 
     #[test]
@@ -617,7 +695,72 @@ mod tests {
             hat: Vec2::new(-1.0, 1.0),
             ..Axes::REST
         };
-        assert_eq!(axis_bits(&axes), R2 | LEFT | DOWN);
+        assert_eq!(axis_bits(&axes, DEFAULT), R2 | LEFT | DOWN);
+    }
+
+    #[test]
+    fn the_deadzones_follow_the_profile() {
+        let axes = Axes {
+            left: Vec2::new(0.0, -0.4),
+            l2: 0.3,
+            ..Axes::REST
+        };
+        assert_eq!(axis_bits(&axes, DEFAULT), FORWARD);
+        let profile = Profile {
+            move_deadzone_pct: 60,
+            trigger_point_pct: 20,
+            ..Profile::DEFAULT
+        };
+        assert_eq!(axis_bits(&axes, &profile), L2);
+    }
+
+    #[test]
+    fn swapped_sticks_trade_places() {
+        let axes = Axes {
+            left: Vec2::new(0.0, -1.0),
+            right: Vec2::new(1.0, 0.0),
+            ..Axes::REST
+        };
+        assert_eq!(axes.with_sticks_of(DEFAULT), axes);
+        let profile = Profile {
+            swap_sticks: true,
+            ..Profile::DEFAULT
+        };
+        let held = axes.with_sticks_of(&profile);
+        assert_eq!((held.left, held.right), (axes.right, axes.left));
+    }
+
+    #[test]
+    fn a_rebound_action_follows_its_button() {
+        let mut profile = Profile::DEFAULT;
+        profile.bind(PadAction::Jump, B);
+        profile.bind(PadAction::Sneak, L1);
+        let mut pad = pad_in_world();
+        pad.advance(B, true);
+        assert_eq!(binds(&pad.wants(ON_FOOT, &profile)), [Action::Jump]);
+        pad.advance(A | THUMBR, true);
+        assert!(pad.wants(ON_FOOT, &profile).is_empty());
+        pad.advance(L1, true);
+        assert_eq!(binds(&pad.wants(ON_FOOT, &profile)), [Action::Sneak]);
+    }
+
+    #[test]
+    fn a_captured_button_does_nothing_until_it_is_let_go() {
+        let mut pad = Pad::default();
+        pad.advance(0, false);
+        assert_eq!(pad.capture(), None);
+        pad.advance(FORWARD, false);
+        assert_eq!(pad.capture(), None);
+
+        pad.advance(B, false);
+        assert_eq!(pad.capture(), Some(B));
+        assert!(pad.wants(ON_FOOT, DEFAULT).is_empty());
+        pad.advance(B, false);
+        assert!(!pad.down(B) && pad.capture().is_none());
+        pad.advance(0, false);
+        assert!(!pad.released(B));
+        pad.advance(B, false);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), [Want::Escape]);
     }
 
     #[test]
@@ -637,24 +780,36 @@ mod tests {
         let mut pad = Pad::default();
         pad.advance(FORWARD | A, false);
         pad.advance(FORWARD | A, true);
-        assert_eq!(binds(&pad.wants(ON_FOOT)), [Action::Forward]);
+        assert_eq!(
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
+            [Action::Forward]
+        );
     }
 
     #[test]
     fn the_right_stick_click_toggles_sneak_on_foot_and_holds_it_in_flight() {
         let mut pad = pad_in_world();
         pad.advance(THUMBR, true);
-        assert_eq!(binds(&pad.wants(ON_FOOT)), [Action::Sneak]);
+        assert_eq!(
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
+            [Action::Sneak]
+        );
         pad.advance(0, true);
-        assert_eq!(binds(&pad.wants(ON_FOOT)), [Action::Sneak]);
+        assert_eq!(
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
+            [Action::Sneak]
+        );
         pad.advance(THUMBR, true);
-        assert!(pad.wants(ON_FOOT).is_empty());
+        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
 
         pad.advance(0, true);
         pad.advance(THUMBR, true);
-        assert_eq!(binds(&pad.wants(FLYING)), [Action::Sneak]);
+        assert_eq!(
+            binds(&pad.wants(FLYING, &Profile::DEFAULT)),
+            [Action::Sneak]
+        );
         pad.advance(0, true);
-        assert!(pad.wants(FLYING).is_empty());
+        assert!(pad.wants(FLYING, &Profile::DEFAULT).is_empty());
     }
 
     #[test]
@@ -662,18 +817,21 @@ mod tests {
         let mut pad = pad_in_world();
         pad.advance(FORWARD | THUMBL, true);
         assert_eq!(
-            binds(&pad.wants(ON_FOOT)),
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward, Action::Sprint]
         );
         pad.advance(FORWARD, true);
         assert_eq!(
-            binds(&pad.wants(ON_FOOT)),
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward, Action::Sprint]
         );
         pad.advance(0, true);
-        assert!(pad.wants(ON_FOOT).is_empty());
+        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
         pad.advance(FORWARD, true);
-        assert_eq!(binds(&pad.wants(ON_FOOT)), [Action::Forward]);
+        assert_eq!(
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
+            [Action::Forward]
+        );
     }
 
     #[test]
@@ -681,9 +839,9 @@ mod tests {
         let mut pad = Pad::default();
         pad.advance(0, false);
         pad.advance(A | Y | FORWARD, false);
-        assert!(pad.wants(ON_FOOT).is_empty());
+        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
         pad.advance(B, false);
-        assert_eq!(pad.wants(ON_FOOT), [Want::Escape]);
+        assert_eq!(pad.wants(ON_FOOT, &Profile::DEFAULT), [Want::Escape]);
     }
 
     #[test]
@@ -691,15 +849,18 @@ mod tests {
         let size = Vec2::new(400.0, 200.0);
         let mut pad = Pad::default();
         pad.advance(0, false);
-        assert_eq!(pad.point(&Axes::REST, size, 0.016, 0.0), size / 2.0);
+        assert_eq!(
+            pad.point(&Axes::REST, size, 0.016, 0.0, DEFAULT),
+            size / 2.0
+        );
 
         pad.advance(RIGHT, false);
-        let stepped = pad.point(&Axes::REST, size, 0.016, 1.0);
+        let stepped = pad.point(&Axes::REST, size, 0.016, 1.0, DEFAULT);
         assert_eq!(stepped, size / 2.0 + Vec2::new(CURSOR_STEP, 0.0));
         pad.advance(RIGHT, false);
-        assert_eq!(pad.point(&Axes::REST, size, 0.016, 1.1), stepped);
+        assert_eq!(pad.point(&Axes::REST, size, 0.016, 1.1, DEFAULT), stepped);
         assert_eq!(
-            pad.point(&Axes::REST, size, 0.016, 1.0 + STEP_REPEAT_DELAY),
+            pad.point(&Axes::REST, size, 0.016, 1.0 + STEP_REPEAT_DELAY, DEFAULT),
             stepped + Vec2::new(CURSOR_STEP, 0.0)
         );
 
@@ -708,7 +869,7 @@ mod tests {
             ..Axes::REST
         };
         for _ in 0..600 {
-            pad.point(&push, size, 0.016, 5.0);
+            pad.point(&push, size, 0.016, 5.0, DEFAULT);
         }
         assert_eq!(pad.cursor, Some(size - 1.0));
     }
@@ -720,7 +881,7 @@ mod tests {
             right: Vec2::new(0.0, -1.0),
             ..Axes::REST
         };
-        let total: f32 = (0..60).map(|_| pad.scroll(&up, 1.0 / 60.0)).sum();
+        let total: f32 = (0..60).map(|_| pad.scroll(&up, 1.0 / 60.0, DEFAULT)).sum();
         assert!((total - SCROLL_NOTCHES_PER_SEC).abs() <= 1.0);
         assert!(total > 0.0);
     }

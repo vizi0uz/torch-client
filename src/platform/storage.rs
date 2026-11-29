@@ -17,6 +17,8 @@ slots! {
     SERVERS = "servers.json";
     OPTIONS = "options.json";
     KEYBINDS = "keybinds.json";
+    #[cfg(any(target_os = "android", test))]
+    GAMEPAD = "gamepad.json";
     MODULES = "modules.json";
     FRIENDS = "friends.json";
     #[cfg(feature = "click_gui")]
