@@ -101,7 +101,6 @@ const STEP_REPEAT_DELAY: f32 = 0.35;
 const STEP_REPEAT: f32 = 0.09;
 const SCROLL_NOTCHES_PER_SEC: f32 = 14.0;
 const HOTBAR_SLOTS: i32 = 9;
-const JUMP_HOLD_SECS: f32 = 0.1;
 
 fn stick_bits(stick: Vec2) -> u32 {
     let len = stick.length();
@@ -178,7 +177,6 @@ pub(crate) struct Pad {
     next_step: f32,
     scroll: f32,
     next_probe: f32,
-    jump_until: f32,
 }
 
 impl Pad {
@@ -203,15 +201,6 @@ impl Pad {
         self.blocked &= raw;
         self.prev = if switched { 0 } else { self.now };
         self.now = raw & !self.blocked;
-    }
-
-    /// The client samples the jump key once per tick, so a press shorter than a tick can fall
-    /// between two samples. A press of Cross counts as held for at least `JUMP_HOLD_SECS`.
-    fn jump_held(&mut self, now: f32) -> bool {
-        if self.in_world && self.just(CROSS) {
-            self.jump_until = now + JUMP_HOLD_SECS;
-        }
-        self.in_world && now < self.jump_until
     }
 
     fn wants(&mut self, flying: bool, toggle_sprint: bool) -> Vec<Want> {
@@ -346,7 +335,7 @@ fn pad_keys(
     let pad = &mut *pad;
     pad.advance(raw, !state.screen.is_open());
     let flying = pad.in_world && shared.0.lock().unwrap().session.flying;
-    let mut wanted: Vec<KeyCode> = pad
+    let wanted: Vec<KeyCode> = pad
         .wants(flying, state.options.toggle_sprint)
         .into_iter()
         .filter_map(|want| match want {
@@ -357,12 +346,6 @@ fn pad_keys(
             },
         })
         .collect();
-    if pad.jump_held(now)
-        && let Bound::Key(key) = state.keybinds.bound(Action::Jump)
-        && !wanted.contains(&key)
-    {
-        wanted.push(key);
-    }
 
     pad.held.retain(|key| {
         let keep = wanted.contains(key);
@@ -671,19 +654,5 @@ mod tests {
         assert_eq!(hotbar_step(8, 1), 0);
         assert_eq!(hotbar_step(0, -1), 8);
         assert_eq!(hotbar_step(3, 1), 4);
-    }
-
-    #[test]
-    fn a_short_press_of_cross_holds_the_jump_for_a_tenth_of_a_second() {
-        let mut pad = pad_in_world();
-        pad.advance(CROSS, true);
-        assert!(pad.jump_held(1.0));
-        pad.advance(0, true);
-        assert!(pad.jump_held(1.05));
-        assert!(!pad.jump_held(1.0 + JUMP_HOLD_SECS));
-
-        pad.advance(0, false);
-        pad.advance(CROSS, false);
-        assert!(!pad.jump_held(2.0));
     }
 }
