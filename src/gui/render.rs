@@ -763,7 +763,7 @@ pub(crate) fn collect_input(
     input.typed.clear();
     input.edits.clear();
     input.defocus = false;
-    input.escape = !elsewhere && keys.just_pressed(KeyCode::Escape);
+    input.escape = !elsewhere && state.keybinds.escape_pressed(&keys);
     #[cfg(feature = "mobile_ui")]
     if input.left_click {
         crate::gui::widgets::touch_tap::note_press(input.mouse, input.time);

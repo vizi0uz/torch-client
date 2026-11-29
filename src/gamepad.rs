@@ -1,20 +1,20 @@
 use std::collections::HashSet;
+use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::input::ButtonInput;
 use bevy::input::gamepad::{Gamepad, GamepadButton};
-use bevy::input::keyboard::KeyCode;
 use bevy::input::touch::Touches;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
 use crate::gui::GuiState;
-use crate::gui::keybinds::{Action, Bound};
+use crate::gui::keybinds::{Action, PadInput};
 use crate::gui::painter::Painter;
 use crate::gui::render::GuiInput;
 use crate::renderer::input::{CameraAngles, CameraView, HOTBAR_SLOTS, apply_look};
 use crate::renderer::systems::Shared;
-use crate::session::{DropRequest, Gamemode};
+use crate::session::Gamemode;
 
 #[cfg(any(target_os = "android", test))]
 mod android;
@@ -134,12 +134,6 @@ fn curve(stick: Vec2, profile: &Profile) -> Vec2 {
     stick / len * t.powf(profile.look_exponent())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Want {
-    Bind(Action),
-    Escape,
-}
-
 #[derive(Clone, Copy)]
 struct Modes {
     flying: bool,
@@ -156,7 +150,6 @@ pub(crate) struct Pad {
     in_world: bool,
     sneak: bool,
     sprint: bool,
-    held: Vec<KeyCode>,
     cursor: Option<Vec2>,
     next_step: f32,
     scroll: f32,
@@ -188,21 +181,8 @@ impl Pad {
             self.buttons.reset_all();
         }
         self.blocked.retain(|button| pressed.contains(button));
-        self.buttons.clear();
-        let let_go: Vec<GamepadButton> = self
-            .buttons
-            .get_pressed()
-            .filter(|button| !pressed.contains(button))
-            .copied()
-            .collect();
-        for button in let_go {
-            self.buttons.release(button);
-        }
-        for button in pressed {
-            if !self.blocked.contains(&button) {
-                self.buttons.press(button);
-            }
-        }
+        let held: Vec<GamepadButton> = pressed.difference(&self.blocked).copied().collect();
+        hold(&mut self.buttons, &held);
         self.walk = walk;
     }
 
@@ -216,17 +196,10 @@ impl Pad {
         Some(captured)
     }
 
-    fn wants(&mut self, modes: Modes, map: &Profile) -> Vec<Want> {
-        let mut wants = Vec::new();
-        let mut want = |on: bool, w: Want| {
-            if on {
-                wants.push(w);
-            }
-        };
+    fn wants(&mut self, modes: Modes, map: &Profile) -> (Vec<Action>, bool) {
         if !self.in_world {
             self.sprint = false;
-            want(self.down(CLOSE), Want::Escape);
-            return wants;
+            return (Vec::new(), self.just(CLOSE));
         }
 
         let sneak_button = [map.button(PadAction::Sneak)];
@@ -255,27 +228,30 @@ impl Pad {
             self.sprint
         };
 
-        want(self.walk.forward, Want::Bind(Action::Forward));
-        want(self.walk.back, Want::Bind(Action::Back));
-        want(self.walk.left, Want::Bind(Action::Left));
-        want(self.walk.right, Want::Bind(Action::Right));
         let down = |action: PadAction| self.down([map.button(action)]);
-        want(down(PadAction::Jump), Want::Bind(Action::Jump));
-        want(sneak, Want::Bind(Action::Sneak));
-        want(sprint, Want::Bind(Action::Sprint));
-        want(down(PadAction::Inventory), Want::Bind(Action::Inventory));
-        want(
-            down(PadAction::SwapOffhand),
-            Want::Bind(Action::SwapOffhand),
-        );
-        want(
-            down(PadAction::Perspective),
-            Want::Bind(Action::TogglePerspective),
-        );
-        want(down(PadAction::Chat), Want::Bind(Action::Chat));
-        want(down(PadAction::PlayerList), Want::Bind(Action::PlayerList));
-        want(down(PadAction::Pause), Want::Escape);
-        wants
+        let held = [
+            (self.walk.forward, Action::Forward),
+            (self.walk.back, Action::Back),
+            (self.walk.left, Action::Left),
+            (self.walk.right, Action::Right),
+            (down(PadAction::Jump), Action::Jump),
+            (sneak, Action::Sneak),
+            (sprint, Action::Sprint),
+            (down(PadAction::Attack), Action::Attack),
+            (down(PadAction::Use), Action::Use),
+            (down(PadAction::PickBlock), Action::PickItem),
+            (down(PadAction::Inventory), Action::Inventory),
+            (down(PadAction::SwapOffhand), Action::SwapOffhand),
+            (down(PadAction::Drop), Action::Drop),
+            (down(PadAction::Perspective), Action::TogglePerspective),
+            (down(PadAction::Chat), Action::Chat),
+            (down(PadAction::PlayerList), Action::PlayerList),
+        ];
+        let actions = held
+            .into_iter()
+            .filter_map(|(on, action)| on.then_some(action))
+            .collect();
+        (actions, self.just([map.button(PadAction::Pause)]))
     }
 
     fn point(&mut self, axes: &Axes, size: Vec2, dt: f32, now: f32, profile: &Profile) -> Vec2 {
@@ -317,6 +293,26 @@ fn hotbar_step(current: u8, step: i32) -> u8 {
     (current as i32 + step).rem_euclid(HOTBAR_SLOTS) as u8
 }
 
+fn hold<T: Copy + Eq + Hash + Send + Sync + 'static>(input: &mut ButtonInput<T>, held: &[T]) {
+    input.clear();
+    let let_go: Vec<T> = input
+        .get_pressed()
+        .filter(|button| !held.contains(button))
+        .copied()
+        .collect();
+    for button in let_go {
+        input.release(button);
+    }
+    for button in held {
+        input.press(*button);
+    }
+}
+
+fn feed(input: &mut PadInput, actions: &[Action], back: bool) {
+    hold(&mut input.held, actions);
+    input.back = back;
+}
+
 pub(crate) fn register(app: &mut App) {
     #[cfg(target_os = "android")]
     android::install(app);
@@ -325,7 +321,6 @@ pub(crate) fn register(app: &mut App) {
         .add_systems(
             Update,
             pad_play
-                .before(crate::renderer::intent::publish)
                 .before(crate::renderer::FrameViewSystems)
                 .after(crate::gui::render::collect_input)
                 .before(crate::gui::render::draw_gui),
@@ -333,11 +328,10 @@ pub(crate) fn register(app: &mut App) {
 }
 
 fn pad_keys(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
     gamepads: Query<&Gamepad>,
     touches: Option<Res<Touches>>,
     mut lifecycle: bevy::ecs::message::MessageReader<bevy::window::AppLifecycle>,
-    state: Res<GuiState>,
+    mut state: ResMut<GuiState>,
     shared: Res<Shared>,
     mut pad: ResMut<Pad>,
 ) {
@@ -382,34 +376,10 @@ fn pad_keys(
         toggle_sprint: state.options.toggle_sprint,
         hold_sneak: state.options.touch_sneak == crate::gui::TouchSneak::Hold,
     };
-    let wanted: Vec<KeyCode> = pad
-        .wants(modes, &profile)
-        .into_iter()
-        .filter_map(|want| match want {
-            Want::Escape => Some(KeyCode::Escape),
-            Want::Bind(action) => match state.keybinds.bound(action) {
-                Bound::Key(key) => Some(key),
-                _ => None,
-            },
-        })
-        .collect();
-
-    pad.held.retain(|key| {
-        let keep = wanted.contains(key);
-        if !keep {
-            keys.release(*key);
-        }
-        keep
-    });
-    for key in wanted {
-        if !pad.held.contains(&key) {
-            keys.press(key);
-            pad.held.push(key);
-        }
-    }
+    let (actions, back) = pad.wants(modes, &profile);
+    feed(&mut state.keybinds.pad, &actions, back);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn pad_play(
     time: Res<Time>,
     state: Res<GuiState>,
@@ -417,7 +387,6 @@ fn pad_play(
     camera: Res<CameraView>,
     mut pad: ResMut<Pad>,
     mut angles: ResMut<CameraAngles>,
-    mut intent: ResMut<crate::renderer::intent::Intent>,
     mut input: ResMut<GuiInput>,
 ) {
     let in_world = !state.screen.is_open();
@@ -462,27 +431,15 @@ fn pad_play(
         apply_look(turn.x, turn.y, &mut angles, &shared, camera.free(), dt);
     }
 
-    let attack = [profile.button(PadAction::Attack)];
-    let use_item = [profile.button(PadAction::Use)];
-    intent.hold(pad.down(attack), pad.down(use_item));
-    intent.click(pad.just(attack), pad.just(use_item));
-    if pad.just([profile.button(PadAction::PickBlock)]) {
-        intent.pick(false);
-    }
-
     let step = pad.just([profile.button(PadAction::HotbarNext)]) as i32
         - pad.just([profile.button(PadAction::HotbarPrevious)]) as i32;
-    let drop = pad.just([profile.button(PadAction::Drop)]);
-    if step == 0 && !drop {
+    if step == 0 {
         return;
     }
     let mut s = shared.0.lock().unwrap();
-    if step != 0 && s.session.gamemode != Gamemode::Spectator {
+    if s.session.gamemode != Gamemode::Spectator {
         let current = s.session.hotbar_target.unwrap_or(s.session.hotbar_selected);
         s.session.hotbar_target = Some(hotbar_step(current, step));
-    }
-    if drop {
-        s.session.pending_drops.push(DropRequest::HeldItem);
     }
 }
 
@@ -500,8 +457,8 @@ pub(crate) fn draw_cursor(p: &mut Painter, at: Vec2) {
 mod tests {
     use super::*;
     use GamepadButton::{
-        DPadRight, East, LeftThumb, LeftTrigger, LeftTrigger2, North, RightThumb, RightTrigger2,
-        South,
+        DPadDown, DPadRight, East, LeftThumb, LeftTrigger, LeftTrigger2, North, RightThumb,
+        RightTrigger2, South, Start,
     };
     use bevy::input::gamepad::GamepadAxis;
 
@@ -509,16 +466,6 @@ mod tests {
         let mut pad = Pad::default();
         pad.advance([], STILL, true);
         pad
-    }
-
-    fn binds(wants: &[Want]) -> Vec<Action> {
-        wants
-            .iter()
-            .filter_map(|w| match w {
-                Want::Bind(action) => Some(*action),
-                Want::Escape => None,
-            })
-            .collect()
     }
 
     const DEFAULT: &Profile = &Profile::DEFAULT;
@@ -577,9 +524,9 @@ mod tests {
         };
         let mut pad = pad_in_world();
         pad.advance([RightThumb], STILL, true);
-        assert_eq!(binds(&pad.wants(hold, DEFAULT)), [Action::Sneak]);
+        assert_eq!(pad.wants(hold, DEFAULT).0, [Action::Sneak]);
         pad.advance([], STILL, true);
-        assert!(pad.wants(hold, DEFAULT).is_empty());
+        assert!(pad.wants(hold, DEFAULT).0.is_empty());
     }
 
     #[test]
@@ -696,11 +643,11 @@ mod tests {
         profile.bind(PadAction::Sneak, LeftTrigger);
         let mut pad = pad_in_world();
         pad.advance([East], STILL, true);
-        assert_eq!(binds(&pad.wants(ON_FOOT, &profile)), [Action::Jump]);
+        assert_eq!(pad.wants(ON_FOOT, &profile).0, [Action::Jump]);
         pad.advance([South, RightThumb], STILL, true);
-        assert!(pad.wants(ON_FOOT, &profile).is_empty());
+        assert_eq!(pad.wants(ON_FOOT, &profile).0, [Action::Drop]);
         pad.advance([LeftTrigger], STILL, true);
-        assert_eq!(binds(&pad.wants(ON_FOOT, &profile)), [Action::Sneak]);
+        assert_eq!(pad.wants(ON_FOOT, &profile).0, [Action::Sneak]);
     }
 
     #[test]
@@ -713,13 +660,13 @@ mod tests {
 
         pad.advance([East], STILL, false);
         assert_eq!(pad.capture(), Some(East));
-        assert!(pad.wants(ON_FOOT, DEFAULT).is_empty());
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![], false));
         pad.advance([East], STILL, false);
         assert!(!pad.down([East]) && pad.capture().is_none());
         pad.advance([], STILL, false);
         assert!(!pad.released([East]));
         pad.advance([East], STILL, false);
-        assert_eq!(pad.wants(ON_FOOT, DEFAULT), [Want::Escape]);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![], true));
     }
 
     #[test]
@@ -739,36 +686,24 @@ mod tests {
         let mut pad = Pad::default();
         pad.advance([South], FORWARD, false);
         pad.advance([South], FORWARD, true);
-        assert_eq!(
-            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
-            [Action::Forward]
-        );
+        assert_eq!(pad.wants(ON_FOOT, &Profile::DEFAULT).0, [Action::Forward]);
     }
 
     #[test]
     fn the_right_stick_click_toggles_sneak_on_foot_and_holds_it_in_flight() {
         let mut pad = pad_in_world();
         pad.advance([RightThumb], STILL, true);
-        assert_eq!(
-            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
-            [Action::Sneak]
-        );
+        assert_eq!(pad.wants(ON_FOOT, &Profile::DEFAULT).0, [Action::Sneak]);
         pad.advance([], STILL, true);
-        assert_eq!(
-            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
-            [Action::Sneak]
-        );
+        assert_eq!(pad.wants(ON_FOOT, &Profile::DEFAULT).0, [Action::Sneak]);
         pad.advance([RightThumb], STILL, true);
-        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
+        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).0.is_empty());
 
         pad.advance([], STILL, true);
         pad.advance([RightThumb], STILL, true);
-        assert_eq!(
-            binds(&pad.wants(FLYING, &Profile::DEFAULT)),
-            [Action::Sneak]
-        );
+        assert_eq!(pad.wants(FLYING, &Profile::DEFAULT).0, [Action::Sneak]);
         pad.advance([], STILL, true);
-        assert!(pad.wants(FLYING, &Profile::DEFAULT).is_empty());
+        assert!(pad.wants(FLYING, &Profile::DEFAULT).0.is_empty());
     }
 
     #[test]
@@ -776,31 +711,55 @@ mod tests {
         let mut pad = pad_in_world();
         pad.advance([LeftThumb], FORWARD, true);
         assert_eq!(
-            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
+            pad.wants(ON_FOOT, &Profile::DEFAULT).0,
             [Action::Forward, Action::Sprint]
         );
         pad.advance([], FORWARD, true);
         assert_eq!(
-            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
+            pad.wants(ON_FOOT, &Profile::DEFAULT).0,
             [Action::Forward, Action::Sprint]
         );
         pad.advance([], STILL, true);
-        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
+        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).0.is_empty());
         pad.advance([], FORWARD, true);
+        assert_eq!(pad.wants(ON_FOOT, &Profile::DEFAULT).0, [Action::Forward]);
+    }
+
+    #[test]
+    fn in_a_screen_only_back_reaches_the_keybinds() {
+        let mut pad = Pad::default();
+        pad.advance([], STILL, false);
+        pad.advance([South, North], FORWARD, false);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![], false));
+        pad.advance([East], STILL, false);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![], true));
+        pad.advance([East], STILL, false);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![], false));
+    }
+
+    #[test]
+    fn the_pause_button_is_back_and_the_triggers_are_actions() {
+        let mut pad = pad_in_world();
+        pad.advance([Start, RightTrigger2], STILL, true);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![Action::Attack], true));
+        pad.advance([Start, LeftTrigger2, DPadDown, East], STILL, true);
         assert_eq!(
-            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
-            [Action::Forward]
+            pad.wants(ON_FOOT, DEFAULT),
+            (vec![Action::Use, Action::PickItem, Action::Drop], false)
         );
     }
 
     #[test]
-    fn in_a_screen_only_escape_reaches_the_keyboard() {
-        let mut pad = Pad::default();
-        pad.advance([], STILL, false);
-        pad.advance([South, North], FORWARD, false);
-        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
-        pad.advance([East], STILL, false);
-        assert_eq!(pad.wants(ON_FOOT, &Profile::DEFAULT), [Want::Escape]);
+    fn the_keybinds_see_an_action_pressed_held_and_released() {
+        let mut input = PadInput::default();
+        feed(&mut input, &[Action::Attack, Action::Jump], true);
+        assert!(input.held.just_pressed(Action::Attack) && input.back);
+        feed(&mut input, &[Action::Attack], false);
+        assert!(input.held.pressed(Action::Attack) && !input.held.just_pressed(Action::Attack));
+        assert!(input.held.just_released(Action::Jump) && !input.back);
+        feed(&mut input, &[], false);
+        assert!(input.held.just_released(Action::Attack));
+        assert!(!input.held.just_released(Action::Jump));
     }
 
     #[test]
