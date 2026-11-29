@@ -54,7 +54,9 @@ impl Axes {
 static AXES: Mutex<Axes> = Mutex::new(Axes::REST);
 static IN_USE: AtomicBool = AtomicBool::new(false);
 static DEVICE: AtomicI32 = AtomicI32::new(0);
-static ANALOG_TRIGGERS: AtomicBool = AtomicBool::new(false);
+static ANALOG_DEVICE: AtomicI32 = AtomicI32::new(NO_DEVICE);
+
+const NO_DEVICE: i32 = i32::MIN;
 
 const DEVICE_PROBE_SECS: f32 = 0.5;
 
@@ -152,6 +154,15 @@ fn axis_bits(axes: &Axes, profile: &Profile) -> u32 {
     bits
 }
 
+/// Remembered per device: another gamepad may have triggers that are plain
+/// buttons and reach the client as keys only.
+fn has_analog_triggers(axes: &Axes, device: i32) -> bool {
+    if axes.l2 > 0.0 || axes.r2 > 0.0 {
+        ANALOG_DEVICE.store(device, Ordering::Relaxed);
+    }
+    ANALOG_DEVICE.load(Ordering::Relaxed) == device
+}
+
 fn key_bits(keys: &ButtonInput<KeyCode>, analog_triggers: bool) -> u32 {
     let mut bits = 0;
     for (code, bit) in ANDROID_KEYS {
@@ -184,7 +195,8 @@ enum Want {
     Escape,
 }
 
-#[derive(Clone, Copy, Default)]
+/// What decides whether sneak and sprint latch or follow the button.
+#[derive(Clone, Copy)]
 struct Modes {
     flying: bool,
     toggle_sprint: bool,
@@ -230,8 +242,8 @@ impl Pad {
         self.now = raw & !self.blocked;
     }
 
-    /// Takes the buttons pressed this frame out of play until they are let go,
-    /// and returns one of them.
+    /// The button that becomes a binding must not also click or go back, so
+    /// what was pressed this frame stays out of play until it is let go.
     fn capture(&mut self) -> Option<u32> {
         let fresh = self.now & !self.prev & !STICK;
         if fresh == 0 {
@@ -367,6 +379,8 @@ fn pad_keys(
         .any(|e| *e == bevy::window::AppLifecycle::Suspended)
     {
         *AXES.lock().unwrap() = Axes::REST;
+        // Android may end a suspended app without another frame.
+        STORE.lock().unwrap().flush();
     }
     // A gamepad that disconnects sends no event that centres its axes.
     let now = time.elapsed_secs();
@@ -375,7 +389,7 @@ fn pad_keys(
         if device_gone() {
             *AXES.lock().unwrap() = Axes::REST;
             IN_USE.store(false, Ordering::Relaxed);
-            ANALOG_TRIGGERS.store(false, Ordering::Relaxed);
+            ANALOG_DEVICE.store(NO_DEVICE, Ordering::Relaxed);
         }
     }
     #[cfg(target_os = "android")]
@@ -386,15 +400,13 @@ fn pad_keys(
         let mut store = STORE.lock().unwrap();
         if !on_settings {
             store.capturing = None;
+            // The back button can leave the screen in the middle of a drag.
             store.flush();
         }
         (*store.profile(), store.capturing.is_some())
     };
     let axes = AXES.lock().unwrap().with_sticks_of(&profile);
-    if axes.l2 > 0.0 || axes.r2 > 0.0 {
-        ANALOG_TRIGGERS.store(true, Ordering::Relaxed);
-    }
-    let analog_triggers = ANALOG_TRIGGERS.load(Ordering::Relaxed);
+    let analog_triggers = has_analog_triggers(&axes, DEVICE.load(Ordering::Relaxed));
     let raw = key_bits(&keys, analog_triggers) | axis_bits(&axes, &profile);
     if raw != 0 || axes.right.length() > profile.look_deadzone() {
         IN_USE.store(true, Ordering::Relaxed);
@@ -408,8 +420,7 @@ fn pad_keys(
         let mut store = STORE.lock().unwrap();
         if let Some(action) = store.capturing.take() {
             store.profile_mut().bind(action, button);
-            store.mark_unsaved();
-            store.flush();
+            store.save();
         }
     }
     let modes = Modes {
@@ -621,10 +632,25 @@ mod tests {
     #[test]
     fn an_analog_trigger_ignores_its_key() {
         let mut keys = ButtonInput::<KeyCode>::default();
-        keys.press(KeyCode::Unidentified(NativeKeyCode::Android(105)));
-        keys.press(KeyCode::Unidentified(NativeKeyCode::Android(96)));
+        for (code, bit) in ANDROID_KEYS {
+            if bit & (R2 | CROSS) != 0 {
+                keys.press(KeyCode::Unidentified(NativeKeyCode::Android(code)));
+            }
+        }
         assert_eq!(key_bits(&keys, false), R2 | CROSS);
         assert_eq!(key_bits(&keys, true), CROSS);
+    }
+
+    #[test]
+    fn only_the_gamepad_that_moved_a_trigger_axis_has_analog_triggers() {
+        let pulled = Axes {
+            r2: 0.2,
+            ..Axes::REST
+        };
+        assert!(!has_analog_triggers(&Axes::REST, 7));
+        assert!(has_analog_triggers(&pulled, 7));
+        assert!(has_analog_triggers(&Axes::REST, 7));
+        assert!(!has_analog_triggers(&Axes::REST, 8));
     }
 
     #[test]

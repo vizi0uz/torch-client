@@ -15,13 +15,16 @@ use crate::text::LINE_HEIGHT;
 const TITLE: &str = "Gamepad Settings";
 const OPEN: &str = "Gamepad Settings...";
 
-const SLIDER_ID_BASE: u32 = 0x5000;
+const MOVE_DEADZONE_SLIDER_ID: u32 = 0x5000;
+const LOOK_DEADZONE_SLIDER_ID: u32 = 0x5001;
+const TRIGGER_POINT_SLIDER_ID: u32 = 0x5002;
+const LOOK_CURVE_SLIDER_ID: u32 = 0x5003;
 
-const Y_PROFILE_ROW: f32 = 0.0;
-const Y_STICK_ROW: f32 = Y_PROFILE_ROW + ROW_H;
-const Y_TRIGGER_ROW: f32 = Y_STICK_ROW + ROW_H;
-const Y_CURVE_ROW: f32 = Y_TRIGGER_ROW + ROW_H;
-const Y_BUTTONS_HEADER: f32 = Y_CURVE_ROW + ROW_H;
+const Y_ROW_0: f32 = 0.0;
+const Y_ROW_1: f32 = Y_ROW_0 + ROW_H;
+const Y_ROW_2: f32 = Y_ROW_1 + ROW_H;
+const Y_ROW_3: f32 = Y_ROW_2 + ROW_H;
+const Y_BUTTONS_HEADER: f32 = Y_ROW_3 + ROW_H;
 const BUTTONS_HEADER_H: f32 = 2.0 * LINE_HEIGHT;
 const Y_BINDS: f32 = Y_BUTTONS_HEADER + BUTTONS_HEADER_H;
 const BIND_ROW_H: f32 = 20.0;
@@ -55,14 +58,14 @@ fn percent(caption: &str, value: i32) -> String {
 }
 
 fn curve_label(tenths: i32) -> String {
-    match tenths {
-        10 => "Look Curve: Linear".to_owned(),
-        t => format!("Look Curve: {}.{}", t / 10, t % 10),
+    if tenths == LOOK_CURVE.0 {
+        return "Look Curve: Linear".to_owned();
     }
+    format!("Look Curve: {}.{}", tenths / 10, tenths % 10)
 }
 
-/// The row on the controls screen that opens this one. Returns the list area
-/// left under it.
+/// Drawn from here so that the controls screen, which is upstream's, needs a
+/// single call. Returns the list area left under the row.
 pub(in crate::gui) fn controls_row(
     p: &mut Painter,
     state: &mut GuiState,
@@ -85,14 +88,14 @@ pub(in crate::gui) fn controls_row(
 fn slider(
     p: &mut Painter,
     ctx: &ScreenCtx,
-    index: u32,
+    id: u32,
     (x, y): (f32, f32),
     (min, max): (i32, i32),
     value: &mut u32,
     label: impl Fn(i32) -> String,
 ) -> bool {
     Slider {
-        id: SLIDER_ID_BASE + index,
+        id,
         x,
         y,
         w: COLUMN_W,
@@ -109,11 +112,11 @@ pub fn draw(p: &mut Painter, state: &mut GuiState, ctx: &ScreenCtx) {
     draw_title(p, ctx, TITLE);
 
     let mut store = STORE.lock().unwrap();
-    let mut scroll = SCROLL.lock().unwrap();
+    let mut list = SCROLL.lock().unwrap();
     let ListScroll {
         offset: scroll,
         drag,
-    } = &mut *scroll;
+    } = &mut *list;
 
     let left = (ctx.vw / 2.0 - GRID_LEFT_OFFSET).floor();
     let (list_x, list_y, list_w, list_h) = LAYOUT.content_rect(ctx.vw, ctx.vh);
@@ -127,7 +130,7 @@ pub fn draw(p: &mut Painter, state: &mut GuiState, ctx: &ScreenCtx) {
     let cell = |column: f32, row_y: f32| (left + column * COLUMN_STEP, top + row_y + ROW_INSET);
     let mut changed = false;
 
-    let (x, y) = cell(0.0, Y_PROFILE_ROW);
+    let (x, y) = cell(0.0, Y_ROW_0);
     let caption = format!("Profile: {}", store.active + 1);
     if Button::new(x, y, COLUMN_W, WIDGET_HEIGHT, &caption).draw(p, list_ctx) {
         store.active = (store.active + 1) % PROFILES;
@@ -138,14 +141,14 @@ pub fn draw(p: &mut Painter, state: &mut GuiState, ctx: &ScreenCtx) {
     let capturing = store.capturing;
     let profile = store.profile_mut();
 
-    let (x, y) = cell(1.0, Y_PROFILE_ROW);
+    let (x, y) = cell(1.0, Y_ROW_0);
     let caption = on_off("Swap Sticks", profile.swap_sticks);
     if Button::new(x, y, COLUMN_W, WIDGET_HEIGHT, &caption).draw(p, list_ctx) {
         profile.swap_sticks = !profile.swap_sticks;
         changed = true;
     }
 
-    let (x, y) = cell(0.0, Y_TRIGGER_ROW);
+    let (x, y) = cell(0.0, Y_ROW_2);
     let caption = on_off("Safe Deadzone", profile.safe_deadzone);
     if Button::new(x, y, COLUMN_W, WIDGET_HEIGHT, &caption).draw(p, list_ctx) {
         profile.set_safe_deadzone(!profile.safe_deadzone);
@@ -155,8 +158,8 @@ pub fn draw(p: &mut Painter, state: &mut GuiState, ctx: &ScreenCtx) {
     changed |= slider(
         p,
         list_ctx,
-        0,
-        cell(0.0, Y_STICK_ROW),
+        MOVE_DEADZONE_SLIDER_ID,
+        cell(0.0, Y_ROW_1),
         MOVE_DEADZONE,
         &mut profile.move_deadzone_pct,
         |v| percent("Move Deadzone", v),
@@ -164,8 +167,8 @@ pub fn draw(p: &mut Painter, state: &mut GuiState, ctx: &ScreenCtx) {
     changed |= slider(
         p,
         list_ctx,
-        1,
-        cell(1.0, Y_STICK_ROW),
+        LOOK_DEADZONE_SLIDER_ID,
+        cell(1.0, Y_ROW_1),
         profile.look_deadzone_range(),
         &mut profile.look_deadzone_pct,
         |v| percent("Look Deadzone", v),
@@ -173,8 +176,8 @@ pub fn draw(p: &mut Painter, state: &mut GuiState, ctx: &ScreenCtx) {
     changed |= slider(
         p,
         list_ctx,
-        2,
-        cell(1.0, Y_TRIGGER_ROW),
+        TRIGGER_POINT_SLIDER_ID,
+        cell(1.0, Y_ROW_2),
         TRIGGER_POINT,
         &mut profile.trigger_point_pct,
         |v| percent("Trigger Point", v),
@@ -182,8 +185,8 @@ pub fn draw(p: &mut Painter, state: &mut GuiState, ctx: &ScreenCtx) {
     changed |= slider(
         p,
         list_ctx,
-        3,
-        cell(0.0, Y_CURVE_ROW),
+        LOOK_CURVE_SLIDER_ID,
+        cell(0.0, Y_ROW_3),
         LOOK_CURVE,
         &mut profile.look_curve_tenths,
         curve_label,

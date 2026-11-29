@@ -216,7 +216,7 @@ impl Profile {
         let binds: Map<String, Value> = ACTIONS
             .iter()
             .zip(self.binds)
-            .map(|(def, button)| (def.id.to_string(), button_id(button).into()))
+            .map(|(action, button)| (action.id.to_string(), button_id(button).into()))
             .collect();
         json!({
             "binds": binds,
@@ -294,9 +294,14 @@ impl Store {
     }
 
     pub(crate) fn flush(&mut self) {
-        if std::mem::take(&mut self.unsaved) {
-            FILE.store(&self.serialize());
+        if self.unsaved {
+            self.save();
         }
+    }
+
+    pub(crate) fn save(&mut self) {
+        self.unsaved = false;
+        FILE.store(&self.serialize());
     }
 
     fn serialize(&self) -> String {
@@ -368,6 +373,9 @@ mod tests {
         store.profiles[2].look_curve_tenths = 14;
         store.profiles[2].swap_sticks = true;
         store.profiles[3].move_deadzone_pct = 45;
+        store.profiles[3].trigger_point_pct = 70;
+        store.profiles[3].set_safe_deadzone(false);
+        store.profiles[3].look_deadzone_pct = 0;
 
         let loaded = Store::parse(&store.serialize());
         assert_eq!(loaded.active, 2);
