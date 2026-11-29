@@ -1735,6 +1735,9 @@ pub fn draw_controls(p: &mut Painter, state: &mut GuiState, ctx: &ScreenCtx) {
     }
     let advance = WIDGET_HEIGHT + ROW_SPACING;
     let (list_y, list_h) = (list_y + advance, (list_h - advance).max(0.0));
+    #[cfg(target_os = "android")]
+    let (list_y, list_h) =
+        crate::gui::gamepad_menu::controls_row(p, state, screen_ctx, list_y, list_h);
 
     scroll_input(
         &mut state.controls_scroll,

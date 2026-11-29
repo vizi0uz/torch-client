@@ -34,6 +34,8 @@ pub mod draw;
 pub mod explore_packs;
 pub mod focus;
 pub mod gamemode_switcher;
+#[cfg(target_os = "android")]
+pub mod gamepad_menu;
 pub mod health;
 pub mod hud;
 #[cfg(feature = "hud_editor")]
@@ -172,6 +174,8 @@ pub enum Screen {
     VideoSettings,
     Controls,
     MouseSettings,
+    #[cfg(target_os = "android")]
+    GamepadSettings,
     #[cfg(feature = "mobile_ui")]
     TouchLayout,
     GameSettings,
@@ -330,6 +334,10 @@ impl Screen {
         }
         #[cfg(feature = "mobile_ui")]
         if self == Screen::TouchLayout {
+            return true;
+        }
+        #[cfg(target_os = "android")]
+        if self == Screen::GamepadSettings {
             return true;
         }
         #[cfg(all(target_arch = "wasm32", feature = "asset_download"))]
