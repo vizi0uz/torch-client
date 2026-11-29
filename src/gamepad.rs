@@ -54,6 +54,7 @@ impl Axes {
 static AXES: Mutex<Axes> = Mutex::new(Axes::REST);
 static IN_USE: AtomicBool = AtomicBool::new(false);
 static DEVICE: AtomicI32 = AtomicI32::new(0);
+static ANALOG_TRIGGERS: AtomicBool = AtomicBool::new(false);
 
 const DEVICE_PROBE_SECS: f32 = 0.5;
 
@@ -151,13 +152,18 @@ fn axis_bits(axes: &Axes, profile: &Profile) -> u32 {
     bits
 }
 
-fn key_bits(keys: &ButtonInput<KeyCode>) -> u32 {
+fn key_bits(keys: &ButtonInput<KeyCode>, analog_triggers: bool) -> u32 {
     let mut bits = 0;
     for (code, bit) in ANDROID_KEYS {
         let key = KeyCode::Unidentified(NativeKeyCode::Android(code));
         if keys.pressed(key) || keys.just_pressed(key) {
             bits |= bit;
         }
+    }
+    // A trigger with an axis also arrives as a key, pressed at a point the
+    // system picks; the axis alone decides, at the profile's trigger point.
+    if analog_triggers {
+        bits &= !(L2 | R2);
     }
     bits
 }
@@ -176,6 +182,13 @@ fn curve(stick: Vec2, profile: &Profile) -> Vec2 {
 enum Want {
     Bind(Action),
     Escape,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Modes {
+    flying: bool,
+    toggle_sprint: bool,
+    hold_sneak: bool,
 }
 
 #[derive(Resource, Default)]
@@ -229,7 +242,7 @@ impl Pad {
         Some(1 << fresh.trailing_zeros())
     }
 
-    fn wants(&mut self, flying: bool, toggle_sprint: bool, map: &Profile) -> Vec<Want> {
+    fn wants(&mut self, modes: Modes, map: &Profile) -> Vec<Want> {
         let mut wants = Vec::new();
         let mut want = |on: bool, w: Want| {
             if on {
@@ -244,18 +257,19 @@ impl Pad {
 
         let sneak_button = map.button(PadAction::Sneak);
         let sprint_button = map.button(PadAction::Sprint);
-        if flying {
+        let hold_sneak = modes.flying || modes.hold_sneak;
+        if hold_sneak {
             self.sneak = false;
         } else if self.just(sneak_button) {
             self.sneak = !self.sneak;
         }
-        let sneak = if flying {
+        let sneak = if hold_sneak {
             self.down(sneak_button)
         } else {
             self.sneak
         };
 
-        let sprint = if toggle_sprint {
+        let sprint = if modes.toggle_sprint {
             self.down(sprint_button)
         } else {
             if self.just(sprint_button) {
@@ -361,6 +375,7 @@ fn pad_keys(
         if device_gone() {
             *AXES.lock().unwrap() = Axes::REST;
             IN_USE.store(false, Ordering::Relaxed);
+            ANALOG_TRIGGERS.store(false, Ordering::Relaxed);
         }
     }
     #[cfg(target_os = "android")]
@@ -376,7 +391,11 @@ fn pad_keys(
         (*store.profile(), store.capturing.is_some())
     };
     let axes = AXES.lock().unwrap().with_sticks_of(&profile);
-    let raw = key_bits(&keys) | axis_bits(&axes, &profile);
+    if axes.l2 > 0.0 || axes.r2 > 0.0 {
+        ANALOG_TRIGGERS.store(true, Ordering::Relaxed);
+    }
+    let analog_triggers = ANALOG_TRIGGERS.load(Ordering::Relaxed);
+    let raw = key_bits(&keys, analog_triggers) | axis_bits(&axes, &profile);
     if raw != 0 || axes.right.length() > profile.look_deadzone() {
         IN_USE.store(true, Ordering::Relaxed);
     } else if touches.is_some_and(|t| t.any_just_pressed()) {
@@ -393,9 +412,13 @@ fn pad_keys(
             store.flush();
         }
     }
-    let flying = pad.in_world && shared.0.lock().unwrap().session.flying;
+    let modes = Modes {
+        flying: pad.in_world && shared.0.lock().unwrap().session.flying,
+        toggle_sprint: state.options.toggle_sprint,
+        hold_sneak: state.options.touch_sneak == crate::gui::TouchSneak::Hold,
+    };
     let wanted: Vec<KeyCode> = pad
-        .wants(flying, state.options.toggle_sprint, &profile)
+        .wants(modes, &profile)
         .into_iter()
         .filter_map(|want| match want {
             Want::Escape => Some(KeyCode::Escape),
@@ -572,6 +595,37 @@ mod tests {
 
     const DEFAULT: &Profile = &Profile::DEFAULT;
     const MOVE: f32 = 0.3;
+    const ON_FOOT: Modes = Modes {
+        flying: false,
+        toggle_sprint: false,
+        hold_sneak: false,
+    };
+    const FLYING: Modes = Modes {
+        flying: true,
+        ..ON_FOOT
+    };
+
+    #[test]
+    fn the_sneak_button_holds_when_the_sneak_option_says_hold() {
+        let hold = Modes {
+            hold_sneak: true,
+            ..ON_FOOT
+        };
+        let mut pad = pad_in_world();
+        pad.advance(R3, true);
+        assert_eq!(binds(&pad.wants(hold, DEFAULT)), [Action::Sneak]);
+        pad.advance(0, true);
+        assert!(pad.wants(hold, DEFAULT).is_empty());
+    }
+
+    #[test]
+    fn an_analog_trigger_ignores_its_key() {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Unidentified(NativeKeyCode::Android(105)));
+        keys.press(KeyCode::Unidentified(NativeKeyCode::Android(96)));
+        assert_eq!(key_bits(&keys, false), R2 | CROSS);
+        assert_eq!(key_bits(&keys, true), CROSS);
+    }
 
     #[test]
     fn a_resting_stick_moves_nothing() {
@@ -668,11 +722,11 @@ mod tests {
         profile.bind(PadAction::Sneak, L1);
         let mut pad = pad_in_world();
         pad.advance(CIRCLE, true);
-        assert_eq!(binds(&pad.wants(false, false, &profile)), [Action::Jump]);
+        assert_eq!(binds(&pad.wants(ON_FOOT, &profile)), [Action::Jump]);
         pad.advance(CROSS | R3, true);
-        assert!(pad.wants(false, false, &profile).is_empty());
+        assert!(pad.wants(ON_FOOT, &profile).is_empty());
         pad.advance(L1, true);
-        assert_eq!(binds(&pad.wants(false, false, &profile)), [Action::Sneak]);
+        assert_eq!(binds(&pad.wants(ON_FOOT, &profile)), [Action::Sneak]);
     }
 
     #[test]
@@ -685,13 +739,13 @@ mod tests {
 
         pad.advance(CIRCLE, false);
         assert_eq!(pad.capture(), Some(CIRCLE));
-        assert!(pad.wants(false, false, DEFAULT).is_empty());
+        assert!(pad.wants(ON_FOOT, DEFAULT).is_empty());
         pad.advance(CIRCLE, false);
         assert!(!pad.down(CIRCLE) && pad.capture().is_none());
         pad.advance(0, false);
         assert!(!pad.released(CIRCLE));
         pad.advance(CIRCLE, false);
-        assert_eq!(pad.wants(false, false, DEFAULT), [Want::Escape]);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), [Want::Escape]);
     }
 
     #[test]
@@ -712,7 +766,7 @@ mod tests {
         pad.advance(FORWARD | CROSS, false);
         pad.advance(FORWARD | CROSS, true);
         assert_eq!(
-            binds(&pad.wants(false, false, &Profile::DEFAULT)),
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward]
         );
     }
@@ -722,25 +776,25 @@ mod tests {
         let mut pad = pad_in_world();
         pad.advance(R3, true);
         assert_eq!(
-            binds(&pad.wants(false, false, &Profile::DEFAULT)),
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Sneak]
         );
         pad.advance(0, true);
         assert_eq!(
-            binds(&pad.wants(false, false, &Profile::DEFAULT)),
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Sneak]
         );
         pad.advance(R3, true);
-        assert!(pad.wants(false, false, &Profile::DEFAULT).is_empty());
+        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
 
         pad.advance(0, true);
         pad.advance(R3, true);
         assert_eq!(
-            binds(&pad.wants(true, false, &Profile::DEFAULT)),
+            binds(&pad.wants(FLYING, &Profile::DEFAULT)),
             [Action::Sneak]
         );
         pad.advance(0, true);
-        assert!(pad.wants(true, false, &Profile::DEFAULT).is_empty());
+        assert!(pad.wants(FLYING, &Profile::DEFAULT).is_empty());
     }
 
     #[test]
@@ -748,19 +802,19 @@ mod tests {
         let mut pad = pad_in_world();
         pad.advance(FORWARD | L3, true);
         assert_eq!(
-            binds(&pad.wants(false, false, &Profile::DEFAULT)),
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward, Action::Sprint]
         );
         pad.advance(FORWARD, true);
         assert_eq!(
-            binds(&pad.wants(false, false, &Profile::DEFAULT)),
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward, Action::Sprint]
         );
         pad.advance(0, true);
-        assert!(pad.wants(false, false, &Profile::DEFAULT).is_empty());
+        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
         pad.advance(FORWARD, true);
         assert_eq!(
-            binds(&pad.wants(false, false, &Profile::DEFAULT)),
+            binds(&pad.wants(ON_FOOT, &Profile::DEFAULT)),
             [Action::Forward]
         );
     }
@@ -770,9 +824,9 @@ mod tests {
         let mut pad = Pad::default();
         pad.advance(0, false);
         pad.advance(CROSS | TRIANGLE | FORWARD, false);
-        assert!(pad.wants(false, false, &Profile::DEFAULT).is_empty());
+        assert!(pad.wants(ON_FOOT, &Profile::DEFAULT).is_empty());
         pad.advance(CIRCLE, false);
-        assert_eq!(pad.wants(false, false, &Profile::DEFAULT), [Want::Escape]);
+        assert_eq!(pad.wants(ON_FOOT, &Profile::DEFAULT), [Want::Escape]);
     }
 
     #[test]
