@@ -362,8 +362,7 @@ bevy_camera = { path = "vendor/bevy_camera" }
 simdnbt = { path = "vendor/simdnbt" }
 mlua-sys = { path = "vendor/mlua-sys" }
 mlua = { path = "vendor/mlua" }
-winit = { git = "https://github.com/xpncvr/winit", rev = "03a90ff23203d4418c2acc0ded6fcdf49616403a" }
-android-activity = { path = "vendor/android-activity" }
+winit = { path = "/src/.local/winit-probe/winit" }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies.bevy]
 version = "0.19"
@@ -374,6 +373,10 @@ features = ["multi_threaded", "x11", "wayland"]
 version = "0.19"
 default-features = false
 features = ["multi_threaded", "android-native-activity"]
+
+[target.'cfg(target_os = "android")'.dependencies.winit]
+version = "0.30"
+default-features = false
 
 [target.'cfg(target_os = "android")'.dependencies.jni]
 version = "0.22"

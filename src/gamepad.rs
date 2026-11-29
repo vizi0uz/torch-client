@@ -1,10 +1,10 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use bevy::input::ButtonInput;
-use bevy::input::keyboard::{KeyCode, NativeKeyCode};
+use bevy::input::keyboard::KeyCode;
 use bevy::input::touch::Touches;
 use bevy::math::Vec2;
 use bevy::prelude::*;
@@ -52,6 +52,8 @@ impl Axes {
 }
 
 static AXES: Mutex<Axes> = Mutex::new(Axes::REST);
+static KEYS: AtomicU32 = AtomicU32::new(0);
+static TAPS: AtomicU32 = AtomicU32::new(0);
 static IN_USE: AtomicBool = AtomicBool::new(false);
 static DEVICE: AtomicI32 = AtomicI32::new(0);
 static ANALOG_DEVICE: AtomicI32 = AtomicI32::new(NO_DEVICE);
@@ -93,7 +95,11 @@ const STRAFE_LEFT: u32 = 1 << 18;
 const STRAFE_RIGHT: u32 = 1 << 19;
 const STICK: u32 = FORWARD | BACK | STRAFE_LEFT | STRAFE_RIGHT;
 
-const ANDROID_KEYS: [(u32, u32); 12] = [
+const ANDROID_KEYS: [(u32, u32); 16] = [
+    (19, UP),
+    (20, DOWN),
+    (21, LEFT),
+    (22, RIGHT),
     (96, A),
     (97, B),
     (99, X),
@@ -160,18 +166,21 @@ fn has_analog_triggers(axes: &Axes, device: i32) -> bool {
     ANALOG_DEVICE.load(Ordering::Relaxed) == device
 }
 
-fn key_bits(keys: &ButtonInput<KeyCode>, analog_triggers: bool) -> u32 {
-    let mut bits = 0;
-    for (code, bit) in ANDROID_KEYS {
-        let key = KeyCode::Unidentified(NativeKeyCode::Android(code));
-        if keys.pressed(key) || keys.just_pressed(key) {
-            bits |= bit;
-        }
-    }
+fn held_keys() -> u32 {
+    KEYS.load(Ordering::Relaxed) | TAPS.swap(0, Ordering::Relaxed)
+}
+
+fn release_keys() {
+    KEYS.store(0, Ordering::Relaxed);
+    TAPS.store(0, Ordering::Relaxed);
+}
+
+fn key_bits(held: u32, analog_triggers: bool) -> u32 {
     if analog_triggers {
-        bits &= !(L2 | R2);
+        held & !(L2 | R2)
+    } else {
+        held
     }
-    bits
 }
 
 fn curve(stick: Vec2, profile: &Profile) -> Vec2 {
@@ -371,13 +380,16 @@ fn pad_keys(
         .any(|e| *e == bevy::window::AppLifecycle::Suspended)
     {
         *AXES.lock().unwrap() = Axes::REST;
+        release_keys();
         STORE.lock().unwrap().flush();
     }
     let now = time.elapsed_secs();
-    if *AXES.lock().unwrap() != Axes::REST && now >= pad.next_probe {
+    let active = *AXES.lock().unwrap() != Axes::REST || KEYS.load(Ordering::Relaxed) != 0;
+    if active && now >= pad.next_probe {
         pad.next_probe = now + DEVICE_PROBE_SECS;
         if device_gone() {
             *AXES.lock().unwrap() = Axes::REST;
+            release_keys();
             IN_USE.store(false, Ordering::Relaxed);
             ANALOG_DEVICE.store(NO_DEVICE, Ordering::Relaxed);
         }
@@ -396,7 +408,7 @@ fn pad_keys(
     };
     let axes = AXES.lock().unwrap().with_sticks_of(&profile);
     let analog_triggers = has_analog_triggers(&axes, DEVICE.load(Ordering::Relaxed));
-    let raw = key_bits(&keys, analog_triggers) | axis_bits(&axes, &profile);
+    let raw = key_bits(held_keys(), analog_triggers) | axis_bits(&axes, &profile);
     if raw != 0 || axes.right.length() > profile.look_deadzone() {
         IN_USE.store(true, Ordering::Relaxed);
     } else if touches.is_some_and(|t| t.any_just_pressed()) {
@@ -530,15 +542,47 @@ pub(crate) fn draw_cursor(p: &mut Painter, at: Vec2) {
 
 #[cfg(target_os = "android")]
 mod android {
-    use bevy::android::android_activity::input::{Axis, MotionEvent};
+    use bevy::android::android_activity::input::{
+        Axis, InputEvent, KeyAction, KeyEvent, MotionEvent,
+    };
     use bevy::math::Vec2;
 
     use jni::{JValue, jni_sig, jni_str};
 
-    use super::{AXES, Axes, DEVICE, Ordering};
+    use super::{ANDROID_KEYS, AXES, Axes, DEVICE, KEYS, Ordering, TAPS};
 
     pub(super) fn install() {
-        bevy::android::android_activity::set_joystick_hook(on_motion);
+        winit::platform::android::set_gamepad_hook(on_event);
+    }
+
+    fn on_event(event: &InputEvent<'_>) -> bool {
+        match event {
+            InputEvent::MotionEvent(motion) => {
+                on_motion(motion);
+                true
+            }
+            InputEvent::KeyEvent(key) => on_key(key),
+            _ => false,
+        }
+    }
+
+    fn on_key(event: &KeyEvent<'_>) -> bool {
+        let code = u32::from(event.key_code());
+        let Some((_, bit)) = ANDROID_KEYS.iter().find(|(key, _)| *key == code) else {
+            return false;
+        };
+        DEVICE.store(event.device_id(), Ordering::Relaxed);
+        match event.action() {
+            KeyAction::Down => {
+                KEYS.fetch_or(*bit, Ordering::Relaxed);
+                TAPS.fetch_or(*bit, Ordering::Relaxed);
+            }
+            KeyAction::Up => {
+                KEYS.fetch_and(!*bit, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+        true
     }
 
     pub(super) fn device_gone(id: i32) -> bool {
@@ -620,14 +664,8 @@ mod tests {
 
     #[test]
     fn an_analog_trigger_ignores_its_key() {
-        let mut keys = ButtonInput::<KeyCode>::default();
-        for (code, bit) in ANDROID_KEYS {
-            if bit & (R2 | A) != 0 {
-                keys.press(KeyCode::Unidentified(NativeKeyCode::Android(code)));
-            }
-        }
-        assert_eq!(key_bits(&keys, false), R2 | A);
-        assert_eq!(key_bits(&keys, true), A);
+        assert_eq!(key_bits(R2 | A, false), R2 | A);
+        assert_eq!(key_bits(R2 | A, true), A);
     }
 
     #[test]
