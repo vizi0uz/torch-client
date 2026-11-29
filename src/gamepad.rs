@@ -150,6 +150,7 @@ pub(crate) struct Pad {
     in_world: bool,
     sneak: bool,
     sprint: bool,
+    respawns: u32,
     cursor: Option<Vec2>,
     next_step: f32,
     scroll: f32,
@@ -184,6 +185,13 @@ impl Pad {
         let held: Vec<GamepadButton> = pressed.difference(&self.blocked).copied().collect();
         hold(&mut self.buttons, &held);
         self.walk = walk;
+    }
+
+    fn stand_up(&mut self, connected: bool, respawns: u32) {
+        if !connected || respawns != self.respawns {
+            self.respawns = respawns;
+            self.sneak = false;
+        }
     }
 
     fn capture(&mut self) -> Option<GamepadButton> {
@@ -371,8 +379,13 @@ fn pad_keys(
             store.save();
         }
     }
+    let (flying, respawns) = {
+        let s = shared.0.lock().unwrap();
+        (s.session.flying, s.respawns)
+    };
+    pad.stand_up(!gamepads.is_empty(), respawns);
     let modes = Modes {
-        flying: pad.in_world && shared.0.lock().unwrap().session.flying,
+        flying: pad.in_world && flying,
         toggle_sprint: state.options.toggle_sprint,
         hold_sneak: state.options.touch_sneak == crate::gui::TouchSneak::Hold,
     };
@@ -704,6 +717,31 @@ mod tests {
         assert_eq!(pad.wants(FLYING, &Profile::DEFAULT).0, [Action::Sneak]);
         pad.advance([], STILL, true);
         assert!(pad.wants(FLYING, &Profile::DEFAULT).0.is_empty());
+    }
+
+    #[test]
+    fn a_toggled_sneak_ends_with_a_disconnect_or_a_respawn() {
+        let mut pad = pad_in_world();
+        pad.advance([RightThumb], STILL, true);
+        pad.stand_up(true, 0);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT).0, [Action::Sneak]);
+        pad.advance([], STILL, true);
+        pad.stand_up(false, 0);
+        assert!(pad.wants(ON_FOOT, DEFAULT).0.is_empty());
+
+        pad.advance([RightThumb], STILL, true);
+        pad.stand_up(true, 0);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT).0, [Action::Sneak]);
+        pad.advance([], STILL, true);
+        pad.stand_up(true, 1);
+        assert!(pad.wants(ON_FOOT, DEFAULT).0.is_empty());
+
+        pad.advance([RightThumb], STILL, true);
+        pad.stand_up(true, 1);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT).0, [Action::Sneak]);
+        pad.advance([], STILL, true);
+        pad.stand_up(true, 1);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT).0, [Action::Sneak]);
     }
 
     #[test]

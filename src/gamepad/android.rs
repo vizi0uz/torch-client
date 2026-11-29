@@ -7,6 +7,8 @@ use bevy::math::Vec2;
 pub(in crate::gamepad) use live::install;
 
 const HAT_PRESSED: f32 = 0.5;
+const SOURCE_GAMEPAD: u32 = 0x401;
+const SOURCE_JOYSTICK: u32 = 0x0100_0010;
 
 const KEYS: [(u32, GamepadButton); 20] = [
     (19, GamepadButton::DPadUp),
@@ -47,7 +49,9 @@ enum Raw {
 }
 
 fn takes_key(code: u32, source: u32) -> bool {
-    let from_pad = source & 0x401 == 0x401 || source & 0x0100_0010 == 0x0100_0010;
+    let from_pad = [SOURCE_GAMEPAD, SOURCE_JOYSTICK]
+        .iter()
+        .any(|mask| source & mask == *mask);
     (96..=110).contains(&code) || ((19..=23).contains(&code) && from_pad)
 }
 
