@@ -26,6 +26,7 @@ pub struct SharedState {
     pub pending_look: Option<(f32, f32)>,
     pub move_flags: u8,
     pub move_keys: u8,
+    pub jump_latch: bool,
     pub hand_move_keys: u8,
     pub screen_open: bool,
     pub pause_screen: bool,
@@ -208,8 +209,34 @@ impl SharedMutex {
     }
 }
 
+impl SharedState {
+    /// The movement keys for one tick. A frame publishes the keys that are down and the tick runs
+    /// every 50 ms, so a jump pressed and released between two ticks would reach neither; the
+    /// latch carries it to the next one.
+    pub fn take_move_keys(&mut self) -> u8 {
+        let jump = std::mem::take(&mut self.jump_latch);
+        self.move_keys | if jump { super::MOVE_JUMP } else { 0 }
+    }
+}
+
 impl Default for SharedMutex {
     fn default() -> Self {
         SharedMutex::new(SharedState::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::MOVE_JUMP;
+
+    #[test]
+    fn a_jump_released_before_the_tick_reaches_that_tick_and_no_other() {
+        let mut s = SharedState {
+            jump_latch: true,
+            ..Default::default()
+        };
+        assert_eq!(s.take_move_keys() & MOVE_JUMP, MOVE_JUMP);
+        assert_eq!(s.take_move_keys() & MOVE_JUMP, 0);
     }
 }
