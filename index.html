@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gamepad on Android</title>
+<style>
+  :root {
+    --bg: #f5f5f7; --card: #ffffff; --text: #1d1d1f; --muted: #6e6e73;
+    --line: #d2d2d7; --accent: #0071e3; --warn: #b25000; --ok: #1d7a3c;
+    --track: #e8e8ed; --on-accent: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #000000; --card: #1c1c1e; --text: #f5f5f7; --muted: #98989d;
+      --line: #38383a; --accent: #2997ff; --warn: #ff9f0a; --ok: #30d158;
+      --track: #2c2c2e; --on-accent: #000000;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #000000; --card: #1c1c1e; --text: #f5f5f7; --muted: #98989d;
+    --line: #38383a; --accent: #2997ff; --warn: #ff9f0a; --ok: #30d158;
+    --track: #2c2c2e; --on-accent: #000000;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 1.0625rem/1.47 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 72px; }
+  nav { display: flex; justify-content: flex-end; margin-bottom: 32px; }
+  .seg { display: inline-flex; padding: 2px; border-radius: 12px; background: var(--track); }
+  .seg button {
+    min-width: 64px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px;
+    background: transparent; color: var(--text); font: inherit; font-size: 0.9375rem; cursor: pointer;
+  }
+  .seg button[aria-pressed="true"] { background: var(--card); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  header p.eyebrow { margin: 0 0 8px; color: var(--muted); font-size: 0.875rem; font-weight: 600; letter-spacing: .02em; }
+  h1 { margin: 0; font-size: clamp(2.125rem, 6vw, 3.5rem); line-height: 1.07; font-weight: 700; letter-spacing: -.02em; }
+  header p.lede { margin: 16px 0 0; max-width: 640px; color: var(--muted); font-size: 1.3125rem; line-height: 1.38; }
+  section { margin-top: 48px; }
+  h2 { margin: 0 0 16px; font-size: 1.75rem; line-height: 1.14; font-weight: 700; letter-spacing: -.01em; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+  .card { background: var(--card); border-radius: 18px; padding: 24px; }
+  .stat .value { font-size: 2.75rem; line-height: 1.1; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .stat .label { margin-top: 8px; font-weight: 600; }
+  .stat .note { margin-top: 4px; color: var(--muted); font-size: 0.875rem; line-height: 1.43; }
+  .bar + .bar { margin-top: 16px; }
+  .bar .row { display: flex; justify-content: space-between; gap: 16px; font-size: 0.9375rem; }
+  .bar .row span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .track { margin-top: 8px; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .fill { height: 100%; border-radius: 4px; background: var(--accent); }
+  .after { margin: 24px 0 0; color: var(--muted); font-size: 0.9375rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
+  th, td { padding: 12px 8px; text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 0.8125rem; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  tbody tr:last-child td { border-bottom: 0; font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  ul.state { list-style: none; margin: 0; padding: 0; }
+  ul.state li { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  ul.state li:last-child { border-bottom: 0; }
+  .tag { flex: none; width: 6rem; font-size: 0.8125rem; font-weight: 600; line-height: 1.9; color: var(--ok); }
+  .tag.wait { color: var(--warn); }
+  footer { margin-top: 48px; color: var(--muted); font-size: 0.8125rem; line-height: 1.5; }
+  footer p { margin: 0 0 8px; }
+</style>
+</head>
+<body>
+<main>
+  <nav aria-label="Language">
+    <div class="seg" role="group">
+      <button type="button" data-lang="en" lang="en" aria-pressed="false">English</button>
+      <button type="button" data-lang="es" lang="es" aria-pressed="true">Español</button>
+      <button type="button" data-lang="ru" lang="ru" aria-pressed="false">Русский</button>
+    </div>
+  </nav>
+
+  <header>
+    <p class="eyebrow" data-i="eyebrow">torch-client · 28 al 30 de noviembre de 2026</p>
+    <h1 data-i="title">Gamepad en Android</h1>
+    <p class="lede" data-i="lede">De la primera línea a un pull request en revisión: cuánto tiempo, cuántos tokens y cuánto del código existente se tocó.</p>
+  </header>
+
+  <section aria-labelledby="h-effort">
+    <h2 id="h-effort" data-i="hEffort">Esfuerzo</h2>
+    <div class="grid">
+      <div class="card stat">
+        <div class="value" data-i="vTime">12 h 38 min</div>
+        <div class="label" data-i="lTime">Trabajo activo</div>
+        <div class="note" data-i="nTime">28 sesiones en 26 h 25 min de reloj. Incluye compilaciones y subagentes.</div>
+      </div>
+      <div class="card stat">
+        <div class="value" data-i="vTokens">286 M</div>
+        <div class="label" data-i="lTokens">Tokens</div>
+        <div class="note" data-i="nTokens">269 M son lecturas de caché. La salida fue de 1,8 M.</div>
+      </div>
+      <div class="card stat">
+        <div class="value" data-i="vCost">≈ 232 USD</div>
+        <div class="label" data-i="lCost">Costo a precio de API</div>
+        <div class="note" data-i="nCost">Estimado: 124 USD dependen del precio de escritura de caché.</div>
+      </div>
+      <div class="card stat">
+        <div class="value">270</div>
+        <div class="label" data-i="lMsg">Mensajes enviados</div>
+        <div class="note" data-i="nMsg">Aproximado, contado en las transcripciones.</div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-code">
+    <h2 id="h-code" data-i="hCode">Código</h2>
+    <div class="card">
+      <div class="bar">
+        <div class="row"><span data-i="bNew">Módulo nuevo de gamepad</span><span data-i="bNewV">2.378 líneas · 94 %</span></div>
+        <div class="track"><div class="fill" style="width:93.6%"></div></div>
+      </div>
+      <div class="bar">
+        <div class="row"><span data-i="bAdd">Agregado en archivos que ya existían</span><span data-i="bAddV">163 líneas · 6 %</span></div>
+        <div class="track"><div class="fill" style="width:6.4%"></div></div>
+      </div>
+      <div class="bar">
+        <div class="row"><span data-i="bDel">Quitado o reemplazado</span><span data-i="bDelV">27 líneas</span></div>
+        <div class="track"><div class="fill" style="width:1.1%"></div></div>
+      </div>
+      <p class="after" data-i="codeNote">19 archivos, 13 de ellos ya existían. 48 tests. Fuera del repositorio, un commit de 34 líneas en el fork de winit del mantenedor.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-models">
+    <h2 id="h-models" data-i="hModels">Por modelo</h2>
+    <div class="card scroll">
+      <table>
+        <thead>
+          <tr><th data-i="cModel">Modelo</th><th data-i="cOut">Salida</th><th data-i="cWrite">Escritura de caché</th><th data-i="cRead">Lectura de caché</th><th>USD</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Fable 5.2</td><td data-m="1.04" data-d="2">1,04 M</td><td data-m="8.1" data-d="1">8,1 M</td><td data-m="185.6" data-d="1">185,6 M</td><td data-n="173" data-d="0">173</td></tr>
+          <tr><td>Opus 5.5</td><td data-m="0.63" data-d="2">0,63 M</td><td data-m="4.4" data-d="1">4,4 M</td><td data-m="77.1" data-d="1">77,1 M</td><td data-n="51" data-d="0">51</td></tr>
+          <tr><td>Sonnet 5.5</td><td data-m="0.11" data-d="2">0,11 M</td><td data-m="2.6" data-d="1">2,6 M</td><td data-m="6.5" data-d="1">6,5 M</td><td data-n="8" data-d="0">8</td></tr>
+          <tr><td>Haiku 5.5</td><td data-m="0.01" data-d="2">0,01 M</td><td data-m="0.1" data-d="1">0,1 M</td><td data-m="0.1" data-d="1">0,1 M</td><td data-n="0.02" data-d="2">0,02</td></tr>
+          <tr><td data-i="total">Total</td><td data-m="1.79" data-d="2">1,79 M</td><td data-m="15.2" data-d="1">15,2 M</td><td data-m="269.3" data-d="1">269,3 M</td><td>≈ 232</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-state">
+    <h2 id="h-state" data-i="hState">Estado</h2>
+    <div class="card">
+      <ul class="state">
+        <li><span class="tag" data-i="done">Listo</span><span data-i="s1">Pull request 20 en upstream: dos commits, sin conflicto, descripción al día.</span></li>
+        <li><span class="tag" data-i="done">Listo</span><span data-i="s2">Pull request 1 en el fork de winit del mantenedor: abierto.</span></li>
+        <li><span class="tag" data-i="done">Listo</span><span data-i="s3">16 sesiones de trabajo cerradas. Probado en un Pixel 9 Pro con un DualSense.</span></li>
+        <li><span class="tag wait" data-i="wait">En espera</span><span data-i="s4">La revisión del mantenedor y la integración del commit de winit.</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>
+    <p data-i="f1">Medido el 30/11/2026 en las transcripciones de las sesiones de Claude Code que mencionan torch-client. Tiempo activo: intervalos con actividad y pausas de hasta 5 minutos; las sesiones en paralelo no se cuentan dos veces.</p>
+    <p data-i="f2">Precios de entrada, salida y lectura de caché: tabla publicada con fecha 2026-11-03. Escritura de caché: supuesto de 1,25× la entrada (5 minutos) y 2× (1 hora). Con un plan de suscripción ese monto no se factura.</p>
+  </footer>
+</main>
+
+<script>
+(function () {
+  var T = {
+    en: {
+      eyebrow: "torch-client · 28 to 30 November 2026",
+      title: "Gamepad on Android",
+      lede: "From the first line to a pull request in review: how much time, how many tokens, and how much of the existing code was touched.",
+      hEffort: "Effort", vTime: "12 h 38 min", lTime: "Active work",
+      nTime: "28 sessions over 26 h 25 min of clock time. Includes builds and subagents.",
+      vTokens: "286 M", lTokens: "Tokens", nTokens: "269 M are cache reads. Output was 1.8 M.",
+      vCost: "≈ 232 USD", lCost: "Cost at API prices", nCost: "Estimate: 124 USD depend on the cache write price.",
+      lMsg: "Messages sent", nMsg: "Approximate, counted in the transcripts.",
+      hCode: "Code", bNew: "New gamepad module", bNewV: "2,378 lines · 94 %",
+      bAdd: "Added in files that already existed", bAddV: "163 lines · 6 %",
+      bDel: "Removed or replaced", bDelV: "27 lines",
+      codeNote: "19 files, 13 of which already existed. 48 tests. Outside the repository, a 34-line commit in the maintainer's winit fork.",
+      hModels: "By model", cModel: "Model", cOut: "Output", cWrite: "Cache write", cRead: "Cache read", total: "Total",
+      hState: "Status", done: "Done", wait: "Waiting",
+      s1: "Pull request 20 upstream: two commits, no conflict, description up to date.",
+      s2: "Pull request 1 on the maintainer's winit fork: open.",
+      s3: "16 work sessions closed. Tested on a Pixel 9 Pro with a DualSense.",
+      s4: "The maintainer's review and the merge of the winit commit.",
+      f1: "Measured on 30 November 2026 from the transcripts of the Claude Code sessions that mention torch-client. Active time: intervals with activity and pauses of up to 5 minutes; parallel sessions are not counted twice.",
+      f2: "Input, output and cache read prices: the published table dated 2026-11-03. Cache write: assumed at 1.25× input (5 minutes) and 2× (1 hour). On a subscription plan this amount is not billed.",
+      unit: "M"
+    },
+    es: {
+      eyebrow: "torch-client · 28 al 30 de noviembre de 2026",
+      title: "Gamepad en Android",
+      lede: "De la primera línea a un pull request en revisión: cuánto tiempo, cuántos tokens y cuánto del código existente se tocó.",
+      hEffort: "Esfuerzo", vTime: "12 h 38 min", lTime: "Trabajo activo",
+      nTime: "28 sesiones en 26 h 25 min de reloj. Incluye compilaciones y subagentes.",
+      vTokens: "286 M", lTokens: "Tokens", nTokens: "269 M son lecturas de caché. La salida fue de 1,8 M.",
+      vCost: "≈ 232 USD", lCost: "Costo a precio de API", nCost: "Estimado: 124 USD dependen del precio de escritura de caché.",
+      lMsg: "Mensajes enviados", nMsg: "Aproximado, contado en las transcripciones.",
+      hCode: "Código", bNew: "Módulo nuevo de gamepad", bNewV: "2.378 líneas · 94 %",
+      bAdd: "Agregado en archivos que ya existían", bAddV: "163 líneas · 6 %",
+      bDel: "Quitado o reemplazado", bDelV: "27 líneas",
+      codeNote: "19 archivos, 13 de ellos ya existían. 48 tests. Fuera del repositorio, un commit de 34 líneas en el fork de winit del mantenedor.",
+      hModels: "Por modelo", cModel: "Modelo", cOut: "Salida", cWrite: "Escritura de caché", cRead: "Lectura de caché", total: "Total",
+      hState: "Estado", done: "Listo", wait: "En espera",
+      s1: "Pull request 20 en upstream: dos commits, sin conflicto, descripción al día.",
+      s2: "Pull request 1 en el fork de winit del mantenedor: abierto.",
+      s3: "16 sesiones de trabajo cerradas. Probado en un Pixel 9 Pro con un DualSense.",
+      s4: "La revisión del mantenedor y la integración del commit de winit.",
+      f1: "Medido el 30/11/2026 en las transcripciones de las sesiones de Claude Code que mencionan torch-client. Tiempo activo: intervalos con actividad y pausas de hasta 5 minutos; las sesiones en paralelo no se cuentan dos veces.",
+      f2: "Precios de entrada, salida y lectura de caché: tabla publicada con fecha 2026-11-03. Escritura de caché: supuesto de 1,25× la entrada (5 minutos) y 2× (1 hora). Con un plan de suscripción ese monto no se factura.",
+      unit: "M"
+    },
+    ru: {
+      eyebrow: "torch-client · 28–30 ноября 2026 г.",
+      title: "Геймпад на Android",
+      lede: "От первой строки до пулреквеста на ревью: сколько времени, сколько токенов и сколько существующего кода затронуто.",
+      hEffort: "Затраты", vTime: "12 ч 38 мин", lTime: "Активная работа",
+      nTime: "28 сессий за 26 ч 25 мин по часам. Включая сборки и субагентов.",
+      vTokens: "286 млн", lTokens: "Токены", nTokens: "269 млн — чтение из кэша. Вывод — 1,8 млн.",
+      vCost: "≈ 232 USD", lCost: "Стоимость по ценам API", nCost: "Оценка: 124 USD зависят от цены записи в кэш.",
+      lMsg: "Отправлено сообщений", nMsg: "Приблизительно, подсчитано по транскриптам.",
+      hCode: "Код", bNew: "Новый модуль геймпада", bNewV: "2 378 строк · 94 %",
+      bAdd: "Добавлено в уже существовавшие файлы", bAddV: "163 строки · 6 %",
+      bDel: "Удалено или заменено", bDelV: "27 строк",
+      codeNote: "19 файлов, 13 из них уже существовали. 48 тестов. Вне репозитория — коммит на 34 строки в форке winit мейнтейнера.",
+      hModels: "По моделям", cModel: "Модель", cOut: "Вывод", cWrite: "Запись в кэш", cRead: "Чтение из кэша", total: "Итого",
+      hState: "Состояние", done: "Готово", wait: "Ожидание",
+      s1: "Пулреквест 20 в upstream: два коммита, конфликтов нет, описание актуально.",
+      s2: "Пулреквест 1 в форке winit мейнтейнера: открыт.",
+      s3: "Закрыто 16 рабочих сессий. Проверено на Pixel 9 Pro с DualSense.",
+      s4: "Ревью мейнтейнера и слияние коммита winit.",
+      f1: "Измерено 30.11.2026 по транскриптам сессий Claude Code, в которых упоминается torch-client. Активное время: интервалы с активностью и паузы до 5 минут; параллельные сессии не считаются дважды.",
+      f2: "Цены на ввод, вывод и чтение из кэша: опубликованная таблица от 03.11.2026. Запись в кэш: допущение 1,25× цены ввода (5 минут) и 2× (1 час). При подписке эта сумма не выставляется.",
+      unit: "млн"
+    }
+  };
+
+  function num(lang, v, d) {
+    return new Intl.NumberFormat(lang, { minimumFractionDigits: d, maximumFractionDigits: d }).format(v);
+  }
+
+  function apply(lang) {
+    var t = T[lang];
+    if (!t) return;
+    document.documentElement.lang = lang;
+    document.title = t.title;
+    document.querySelectorAll("[data-i]").forEach(function (el) {
+      var k = el.getAttribute("data-i");
+      if (t[k] !== undefined) el.textContent = t[k];
+    });
+    document.querySelectorAll("[data-m]").forEach(function (el) {
+      el.textContent = num(lang, +el.getAttribute("data-m"), +el.getAttribute("data-d")) + " " + t.unit;
+    });
+    document.querySelectorAll("[data-n]").forEach(function (el) {
+      el.textContent = num(lang, +el.getAttribute("data-n"), +el.getAttribute("data-d"));
+    });
+    document.querySelectorAll(".seg button").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(b.getAttribute("data-lang") === lang));
+    });
+  }
+
+  function initial() {
+    var q = new URLSearchParams(location.search).get("lang");
+    if (T[q]) return q;
+    try { var s = localStorage.getItem("lang"); if (T[s]) return s; } catch (e) {}
+    var n = (navigator.language || "en").slice(0, 2).toLowerCase();
+    return T[n] ? n : "en";
+  }
+
+  document.querySelectorAll(".seg button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var lang = b.getAttribute("data-lang");
+      apply(lang);
+      try { localStorage.setItem("lang", lang); } catch (e) {}
+    });
+  });
+
+  apply(initial());
+})();
+</script>
+</body>
+</html>
