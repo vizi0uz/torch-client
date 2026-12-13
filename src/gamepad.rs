@@ -207,7 +207,18 @@ impl Pad {
     fn wants(&mut self, modes: Modes, map: &Profile) -> (Vec<Action>, bool) {
         if !self.in_world {
             self.sprint = false;
-            return (Vec::new(), self.just(CLOSE));
+            #[cfg(feature = "click_gui")]
+            let actions = {
+                let click_gui = map.button(PadAction::ClickGui);
+                if !used_in_screens(click_gui) && self.down([click_gui]) {
+                    vec![Action::ClickGui]
+                } else {
+                    Vec::new()
+                }
+            };
+            #[cfg(not(feature = "click_gui"))]
+            let actions = Vec::new();
+            return (actions, self.just(CLOSE));
         }
 
         let sneak_button = [map.button(PadAction::Sneak)];
@@ -254,6 +265,8 @@ impl Pad {
             (down(PadAction::Perspective), Action::TogglePerspective),
             (down(PadAction::Chat), Action::Chat),
             (down(PadAction::PlayerList), Action::PlayerList),
+            #[cfg(feature = "click_gui")]
+            (down(PadAction::ClickGui), Action::ClickGui),
         ];
         let actions = held
             .into_iter()
@@ -295,6 +308,13 @@ impl Pad {
         self.scroll -= notches;
         notches
     }
+}
+
+#[cfg(feature = "click_gui")]
+fn used_in_screens(button: GamepadButton) -> bool {
+    [&CLICK[..], &RIGHT_CLICK, &SHIFT, &CLOSE, &DPAD]
+        .iter()
+        .any(|buttons| buttons.contains(&button))
 }
 
 fn hotbar_step(current: u8, step: i32) -> u8 {
@@ -773,6 +793,29 @@ mod tests {
         assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![], true));
         pad.advance([East], STILL, false);
         assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![], false));
+    }
+
+    #[cfg(feature = "click_gui")]
+    #[test]
+    fn the_click_gui_button_reaches_a_screen_only_from_a_button_screens_leave_free() {
+        use GamepadButton::Select;
+        let mut pad = pad_in_world();
+        pad.advance([Select], STILL, true);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT).0, [Action::ClickGui]);
+
+        let mut pad = Pad::default();
+        pad.advance([], STILL, false);
+        pad.advance([Select], STILL, false);
+        assert_eq!(pad.wants(ON_FOOT, DEFAULT), (vec![Action::ClickGui], false));
+
+        let mut on_cross = Profile::DEFAULT;
+        on_cross.bind(PadAction::ClickGui, South);
+        pad.advance([South], STILL, false);
+        assert_eq!(pad.wants(ON_FOOT, &on_cross), (vec![], false));
+        pad.advance([South], STILL, true);
+        pad.advance([], STILL, true);
+        pad.advance([South], STILL, true);
+        assert_eq!(pad.wants(ON_FOOT, &on_cross).0, [Action::ClickGui]);
     }
 
     #[test]

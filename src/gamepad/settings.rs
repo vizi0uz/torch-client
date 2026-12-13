@@ -183,6 +183,8 @@ pub(crate) enum PadAction {
     Chat,
     PlayerList,
     Pause,
+    #[cfg(feature = "click_gui")]
+    ClickGui,
 }
 
 pub(crate) struct ActionDef {
@@ -209,6 +211,8 @@ impl ActionDef {
             PadAction::Chat => Action::Chat,
             PadAction::PlayerList => Action::PlayerList,
             PadAction::Pause => return tr!("keybinds.pause"),
+            #[cfg(feature = "click_gui")]
+            PadAction::ClickGui => Action::ClickGui,
         };
         BINDS[bind as usize].label()
     }
@@ -222,7 +226,7 @@ const fn def(action: PadAction, id: &'static str, default: GamepadButton) -> Act
     }
 }
 
-pub(crate) const ACTIONS: [ActionDef; 15] = [
+pub(crate) const ACTIONS: [ActionDef; 15 + cfg!(feature = "click_gui") as usize] = [
     def(PadAction::Jump, "jump", GamepadButton::South),
     def(PadAction::Sneak, "sneak", GamepadButton::RightThumb),
     def(PadAction::Sprint, "sprint", GamepadButton::LeftThumb),
@@ -244,8 +248,10 @@ pub(crate) const ACTIONS: [ActionDef; 15] = [
     ),
     def(PadAction::Perspective, "perspective", GamepadButton::DPadUp),
     def(PadAction::Chat, "chat", GamepadButton::DPadRight),
-    def(PadAction::PlayerList, "playerList", GamepadButton::Select),
+    def(PadAction::PlayerList, "playerList", GamepadButton::DPadLeft),
     def(PadAction::Pause, "pause", GamepadButton::Start),
+    #[cfg(feature = "click_gui")]
+    def(PadAction::ClickGui, "clickGui", GamepadButton::Select),
 ];
 
 pub(crate) const MOVE_DEADZONE: (i32, i32) = (5, 90);
@@ -475,6 +481,15 @@ mod tests {
                 assert_ne!(a.default, b.default, "{} and {}", a.id, b.id);
             }
         }
+    }
+
+    #[cfg(feature = "click_gui")]
+    #[test]
+    fn an_old_profile_keeps_the_player_list_and_frees_a_button_for_the_click_gui() {
+        let text = r#"{"profiles": [{"binds": {"playerList": "select"}}]}"#;
+        let first = Store::parse(text).profiles[0];
+        assert_eq!(first.button(PadAction::PlayerList), GamepadButton::Select);
+        assert_eq!(first.button(PadAction::ClickGui), GamepadButton::DPadLeft);
     }
 
     #[test]
